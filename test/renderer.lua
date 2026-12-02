@@ -716,5 +716,45 @@ do
     and firstCommand(plain, "eject") == nil)
 end
 
+-- 20. Named snippets and the leaf extension line. The pinned engine predates
+-- both, so these trees are written as `carve ast` prints them on carve-js main.
+do
+  local function text (value) return { type = "text", value = value } end
+  local function use (name, mode) return { type = "snippet_use", name = name, mode = mode } end
+  local function definition (name, children, attributes)
+    return { type = "snippet_definition", name = name, children = children, attrs = attributes }
+  end
+  local function document (children) return Renderer({}):render({ type = "document", children = children }) end
+  local snippet = document({
+    definition("product", { text("Carve") }),
+    { type = "paragraph", children = { text("Before.") } },
+    { type = "paragraph", children = { text("Use "), use("product", "inline"), text(" here.") } },
+    use("product", "block"),
+    { type = "paragraph", children = { text("Gone "), use("missing", "inline"), text(".") } },
+  })
+  local flat = flatten(snippet)
+  check("a snippet definition renders nothing", flat:find("Carve", 1, true) > flat:find("Before.", 1, true), flat)
+  check("an inline snippet use renders its copy", flat:find("Use Carve here.", 1, true) ~= nil, flat)
+  check("a block snippet use is a paragraph of its copy", flat:find("here.Carve", 1, true) ~= nil, flat)
+  check("an unresolved snippet use keeps its spelling", flat:find("Gone {{ $missing }}.", 1, true) ~= nil, flat)
+  local cycle = flatten(document({
+    definition("a", { text("A"), use("a", "inline") }),
+    { type = "paragraph", children = { use("a", "inline") } },
+  }))
+  check("a snippet that uses itself stops at the cycle", cycle == "A{{ $a }}", cycle)
+  local classed = firstCommand(document({
+    definition("tag", { text("x") }, { classes = { "badge" } }),
+    { type = "paragraph", children = { use("tag", "inline") } },
+  }), "markdown:internal:span")
+  check("a definition's class goes on the copy", classed ~= nil and hasClass(classed, "badge"))
+  local leaf = firstCommand(document({
+    { type = "leaf_extension", name = "youtube", children = { text("ID") },
+      attrs = { keyValues = { { "title", "Demo" } } } },
+    { type = "paragraph", children = { text("After.") } },
+  }), "markdown:internal:div")
+  check("a leaf extension line is a block of its label", leaf ~= nil and hasClass(leaf, "ext-youtube")
+    and leaf.options.title == "Demo" and flatten(leaf) == "ID", leaf and flatten(leaf))
+end
+
 print(string.format("\n%d checks, %d failed", run, #failed))
 os.exit(#failed == 0 and 0 or 1)
