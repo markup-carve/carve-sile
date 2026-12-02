@@ -747,6 +747,13 @@ do
     { type = "paragraph", children = { use("tag", "inline") } },
   }), "markdown:internal:span")
   check("a definition's class goes on the copy", classed ~= nil and hasClass(classed, "badge"))
+  local nested = flatten(document({
+    { type = "list", children = { { type = "list_item", children = {
+      { type = "include", children = { definition("inc", { text("Included") }) } },
+    } } } },
+    { type = "paragraph", children = { use("inc", "inline") } },
+  }))
+  check("a definition from an include in a list item resolves", nested == "Included", nested)
   local leaf = firstCommand(document({
     { type = "leaf_extension", name = "youtube", children = { text("ID") },
       attrs = { keyValues = { { "title", "Demo" } } } },

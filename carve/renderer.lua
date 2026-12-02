@@ -74,12 +74,21 @@ function Renderer:_init (options)
   self.snippetNodes = 0
 end
 
--- C2-N-090: the first definition of a name wins, those of an expanded include too.
+-- Blocks no include stands inside, which the registry does not enter.
+local HOLDS_NO_INCLUDE = {
+  paragraph = true, heading = true, code_block = true, comment = true, raw_block = true,
+  thematic_break = true, line_block = true, snippet_use = true, cell_paragraph = true,
+  link_reference_definition = true, abbreviation_def = true, citation_definition = true,
+  frontmatter = true,
+}
+
+-- C2-N-090: the first definition of a name wins, in document order, those of
+-- an expanded include too, wherever the include stands (`- {{ a.crv }}`).
 function Renderer:collectSnippets (nodes)
   for _, node in ipairs(nodes or {}) do
-    if node.type == "snippet_definition" and self.snippets[node.name] == nil then
-      self.snippets[node.name] = node
-    elseif node.type == "include" then
+    if node.type == "snippet_definition" then
+      if self.snippets[node.name] == nil then self.snippets[node.name] = node end
+    elseif not HOLDS_NO_INCLUDE[node.type] then
       self:collectSnippets(node.children)
     end
   end
