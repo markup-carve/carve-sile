@@ -63,9 +63,35 @@ local function resolveNbsp (value)
   return (value:gsub(NBSP_SENTINEL, NBSP))
 end
 
+-- data/limits.json `snippet_depth` and `snippet_nodes` (C2-N-093).
+local SNIPPET_DEPTH, SNIPPET_NODES = 16, 100000
+
 function Renderer:_init (options)
   self.shiftHeadings = SU.cast("integer", options.shift_headings or 0)
   self.footnotes = {}
+  self.snippets = {}
+  self.snippetStack = {}
+  self.snippetNodes = 0
+end
+
+-- Blocks no include stands inside, which the registry does not enter.
+local HOLDS_NO_INCLUDE = {
+  paragraph = true, heading = true, code_block = true, comment = true, raw_block = true,
+  thematic_break = true, line_block = true, snippet_use = true, cell_paragraph = true,
+  link_reference_definition = true, abbreviation_def = true, citation_definition = true,
+  frontmatter = true,
+}
+
+-- C2-N-090: the first definition of a name wins, in document order, those of
+-- an expanded include too, wherever the include stands (`- {{ a.crv }}`).
+function Renderer:collectSnippets (nodes)
+  for _, node in ipairs(nodes or {}) do
+    if node.type == "snippet_definition" then
+      if self.snippets[node.name] == nil then self.snippets[node.name] = node end
+    elseif not HOLDS_NO_INCLUDE[node.type] then
+      self:collectSnippets(node.children)
+    end
+  end
 end
 
 function Renderer:render (document)
@@ -75,6 +101,7 @@ function Renderer:render (document)
   for _, node in ipairs(document.children or {}) do
     if node.type == "footnote" and self.footnotes[node.key] == nil then self.footnotes[node.key] = node end
   end
+  self:collectSnippets(document.children)
   return self:children(document)
 end
 
@@ -134,6 +161,7 @@ end
 function Renderer:comment (_) return nil end
 function Renderer:frontmatter (_) return nil end
 function Renderer:link_reference_definition (_) return nil end
+function Renderer:snippet_definition (_) return nil end
 function Renderer:abbreviation_def (_) return nil end
 
 function Renderer:paragraph (node)
@@ -466,6 +494,52 @@ function Renderer:abbreviation (node) return createCommand("markdown:internal:sp
 function Renderer:inline_extension (node)
   local field = (node.children and #node.children > 0 or not node.fallback) and "children" or "fallback"
   return createCommand("markdown:internal:span", attrs(node, "extension " .. node.name), self:children(node, field), pos(node))
+end
+
+local function countNodes (nodes)
+  local count = 0
+  for _, node in ipairs(nodes or {}) do
+    if type(node) == "table" then count = count + 1 + countNodes(node.children) end
+  end
+  return count
+end
+
+-- The tree keeps the use; its copy exists only in the render view, which
+-- `carve ast` does not print, so the copy is made here (C2-N-091, C2-N-093).
+-- A use that cannot be expanded is its source spelling, a block use a
+-- paragraph of it. The definition's attributes go on the span or paragraph.
+function Renderer:snippet_use (node)
+  local definition = self.snippets[node.name]
+  local expand = definition ~= nil
+  for _, open in ipairs(self.snippetStack) do
+    if open == definition then expand = false end
+  end
+  if expand and #self.snippetStack + 1 > SNIPPET_DEPTH then expand = false end
+  local cost = expand and countNodes(definition.children) + 1 or 0
+  if expand and self.snippetNodes + cost > SNIPPET_NODES then expand = false end
+  local content, options
+  if expand then
+    self.snippetNodes = self.snippetNodes + cost
+    table.insert(self.snippetStack, definition)
+    content = self:children(definition)
+    table.remove(self.snippetStack)
+    options = attrs(definition)
+  else
+    SU.warn("Carve snippet use {{ $" .. tostring(node.name) .. " }} was not expanded")
+    content = "{{ $" .. tostring(node.name) .. " }}"
+    options = {}
+  end
+  if node.mode == "block" then
+    local command = next(options) and "markdown:internal:div" or "markdown:internal:paragraph"
+    return createCommand(command, options, content, pos(node))
+  end
+  if next(options) then return createCommand("markdown:internal:span", options, content, pos(node)) end
+  return content
+end
+
+-- A leaf extension line with no renderer is its label as a block (C2-H-218).
+function Renderer:leaf_extension (node)
+  return createCommand("markdown:internal:div", attrs(node, "ext-" .. node.name), self:children(node), pos(node))
 end
 
 return Renderer
