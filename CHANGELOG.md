@@ -12,7 +12,7 @@ Nothing released yet. The initial capability set:
 
 - Ported to Carve 0.2: the bridge runs `carve ast` (and `carve diagnostics`
   for include warnings) and the renderer reads the 0.2 tree (AST contract
-  2.0). A 0.1 CLI no longer works. The image installs carve-js `next2` by
+  2.0). A 0.1 CLI no longer works. The image installs carve-js 0.2 by
   commit.
 - Include warnings carry the engine's codes `include-not-found`,
   `include-outside-root` and `include-cycle`.
