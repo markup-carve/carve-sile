@@ -19,7 +19,3 @@ sile -u inputters.carve examples/smoke.crv
 - [Carve documentation](https://markup-carve.github.io/carve/)
 - [Guide](docs/guide.md)
 - [Documentation index](docs/README.md)
-
-## License
-
-[MIT](LICENSE).
