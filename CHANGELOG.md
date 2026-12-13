@@ -8,6 +8,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Nothing released yet. The initial capability set:
 
+### Security
+
+- A document no longer runs code or reads files outside its directory while
+  SILE builds it. Raw `sile` and `sile-lua` content, code fences that name a
+  SILE package and `custom-style` names that are commands all ran Lua, and an
+  image path could lead anywhere. `trusted=true` restores the old behavior for
+  your own documents, and `image_root` adds an image directory.
+
 ### Fixed
 
 - A footnote reference without a definition prints as written, `[^key]`,
