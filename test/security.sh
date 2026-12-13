@@ -49,10 +49,18 @@ for image in ../outside.png link.png "$work_dir/outside.png" missing.png diagram
   typeset_document image.crv ""
   grep -qF "Carve image '$image'" log || fail "$image was not refused"
 done
+ln -s "$work_dir/doc/x.dot" dot-link.png
+printf 'digraph{a->b}\n' > x.dot
+printf '![alt](dot-link.png)\n' > image.crv
+typeset_document image.crv ""
+grep -qF "Carve image 'dot-link.png' starts a program" log || fail "a symlink to a .dot file was drawn"
 printf '![alt](../outside.png)\n' > image.crv
 typeset_document image.crv "[image_root=$work_dir]"
 ! grep -q "Carve image" log || fail "image_root did not allow the image"
-printf '![alt](inside.png)\n\n[x]{custom-style=em}\n' > image.crv
+typeset_document image.crv "[image_root=/]"
+! grep -q "Carve image" log || fail "image_root did not allow the image"
+mkdir sub && cp inside.png sub/pic.png && printf '![pic](pic.png)\n' > sub/chapter.crv
+printf '![alt](inside.png)\n\n[x]{custom-style=em}\n\n{{ sub/chapter.crv }}\n' > image.crv
 cd ..
 typeset_document doc/image.crv ""
 ! grep -q "Carve " log || { cat log; fail "an image beside the document was refused"; }

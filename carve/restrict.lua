@@ -79,8 +79,10 @@ local function realDirectory (path)
   return real
 end
 
-local function imageFile (src, options)
-  local found = options.directory and realFile(pl.path.join(options.directory, src))
+local function imageFile (src, options, file)
+  -- An included file names its path below the include base (C2-N-007).
+  local directory = file and pl.path.join(options.base, pl.path.dirname(file)) or options.directory
+  local found = realFile(pl.path.isabs(src) and src or pl.path.join(directory, src))
   if not found then
     local resolved = SILE.resolveFile(src)
     found = resolved and realFile(resolved)
@@ -88,18 +90,18 @@ local function imageFile (src, options)
   if not found then return nil, "was not found" end
   for _, root in ipairs(options.roots) do
     local real = realDirectory(root)
-    if real and found:sub(1, #real + 1) == (real == "/" and "/" or real .. "/") then return found end
+    local prefix = real == "/" and "/" or real and real .. "/"
+    if prefix and found:sub(1, #prefix) == prefix then return found end
   end
   return nil, "is outside the document's directory; name another one with image_root"
 end
 
-local function restrictImage (node, options)
+local function restrictImage (node, options, source)
   local src = tostring(node.src)
-  local file, problem
-  if src:lower():match("%.dot$") then
-    problem = "starts a program; pass trusted=true to draw it"
-  else
-    file, problem = imageFile(src, options)
+  local file, problem = imageFile(src, options, source)
+  -- SILE picks the embedder from the resolved name, so a symlink counts too.
+  if src:lower():match("%.dot$") or (file and file:lower():match("%.dot$")) then
+    file, problem = nil, "starts a program; pass trusted=true to draw it"
   end
   if file then
     node.src = file
@@ -110,7 +112,7 @@ local function restrictImage (node, options)
   node.children = { { type = "text", value = (node.alt and node.alt ~= "") and node.alt or "[image]" } }
 end
 
-local function restrictNode (node, options)
+local function restrictNode (node, options, source)
   if node.type == "raw_block" or node.type == "raw_inline" then
     local format = tostring(node.format):lower()
     if COMMAND_FORMATS[format] then
@@ -119,7 +121,7 @@ local function restrictNode (node, options)
       node.attrs = nil
     end
   elseif node.type == "image" then
-    restrictImage(node, options)
+    restrictImage(node, options, source)
   end
   restrictAttributes(node)
   if node.type == "code_block" then
@@ -132,15 +134,18 @@ end
 
 --- Restrict a decoded tree in place and return it.
 --
--- options.directory  what a relative image path resolves against first
+-- options.directory  what a relative image path resolves against in the document
+-- options.base       what the file of an included node is named below
 -- options.roots      the directories images may be read from
 function restrict.tree (document, options)
-  local stack = { document }
+  local stack = { { document } }
   while #stack > 0 do
-    local item = table.remove(stack)
-    if type(item.type) == "string" then restrictNode(item, options) end
+    local entry = table.remove(stack)
+    local item, file = entry[1], entry[2]
+    if type(item.pos) == "table" and type(item.pos.file) == "string" then file = item.pos.file end
+    if type(item.type) == "string" then restrictNode(item, options, file) end
     for key, value in pairs(item) do
-      if type(value) == "table" and key ~= "pos" and key ~= "attrs" then stack[#stack + 1] = value end
+      if type(value) == "table" and key ~= "pos" and key ~= "attrs" then stack[#stack + 1] = { value, file } end
     end
   end
   return document

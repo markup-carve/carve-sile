@@ -39,7 +39,7 @@ function inputter:imageOptions (source)
   for _, root in ipairs({ self.options.include_root or false, self.options.image_root or false }) do
     if root then roots[#roots + 1] = root end
   end
-  return { directory = directory, roots = roots }
+  return { directory = directory, base = self.options.include_root or directory, roots = roots }
 end
 
 function inputter:parse (doc)
