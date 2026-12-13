@@ -763,5 +763,12 @@ do
     and leaf.options.title == "Demo" and flatten(leaf) == "ID", leaf and flatten(leaf))
 end
 
+-- An undefined footnote reference stopped the whole build.
+do
+  local tree = render("A[^gone] b.\n")
+  check("an undefined footnote reference keeps its source spelling",
+    firstCommand(tree, "markdown:internal:footnote") == nil and flatten(tree):find("[^gone]", 1, true) ~= nil, flatten(tree))
+end
+
 print(string.format("\n%d checks, %d failed", run, #failed))
 os.exit(#failed == 0 and 0 or 1)

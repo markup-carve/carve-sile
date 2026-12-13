@@ -16,6 +16,11 @@ Nothing released yet. The initial capability set:
   image path could lead anywhere. `trusted=true` restores the old behavior for
   your own documents, and `image_root` adds an image directory.
 
+### Fixed
+
+- A footnote reference without a definition prints as written, `[^key]`,
+  with a warning. It stopped the build.
+
 ### Changed
 
 - Ported to Carve 0.2: the bridge runs `carve ast` (and `carve diagnostics`
