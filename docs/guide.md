@@ -80,6 +80,29 @@ When SILE runs with `--makedeps`, resolved include targets are added to its
 dependency file. Missing targets remain warnings because SILE's dependency
 writer accepts only files that already exist.
 
+## Documents from others
+
+A document runs no code and reads no files outside its own directory. Without
+this, a `.crv` file could run Lua as SILE builds it. By default:
+
+- Raw `sile` and `sile-lua` content prints as code instead of running.
+- Code blocks print as code. Fences such as `markdown`, `djot` or `dot` are not
+  handed to the SILE package of that name.
+- `custom-style=` applies a style of that name, or one of the formatting
+  commands `center`, `raggedleft`, `raggedright`, `em`, `strong`, `underline`,
+  `strikethrough`, `textsubscript` and `textsuperscript`. Other names print the
+  content unstyled, with a warning.
+- Images load only from the document's directory and `include_root`, with
+  symlinks resolved. `image_root` (absolute) adds one directory. A `.dot` image
+  is not drawn, since drawing it starts Graphviz. A refused image prints its
+  alt text, with a warning.
+
+For your own documents, `trusted=true` turns all of this off:
+
+```sh
+sile -u 'inputters.carve[trusted=true]' book.crv
+```
+
 ## Test
 
 ```sh
