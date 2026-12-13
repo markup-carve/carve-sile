@@ -392,7 +392,11 @@ end
 function Renderer:footnote_ref (node)
   local label = node.key
   local note = label and self.footnotes[label] or nil
-  if not note then SU.error("Failure to find Carve footnote '" .. tostring(label) .. "'") end
+  -- An undefined reference keeps its source spelling, as the HTML writer does.
+  if not note then
+    SU.warn("Carve footnote '" .. tostring(label) .. "' has no definition")
+    return "[^" .. tostring(label) .. "]"
+  end
   return createCommand("markdown:internal:footnote", { id = label }, self:children(note), pos(node))
 end
 
