@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Nothing released yet. The initial capability set:
 
+### Fixed
+
+- A footnote reference without a definition prints as written, `[^key]`,
+  with a warning. It stopped the build.
+
 ### Changed
 
 - Ported to Carve 0.2: the bridge runs `carve ast` (and `carve diagnostics`
