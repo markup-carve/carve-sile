@@ -11,7 +11,17 @@ esac
 
 repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 package="@markup-carve/carve"
-pinned=$(sed -n 's|^RUN npm install .*--prefix /opt/carve .*@markup-carve/carve@\([^[:space:]]*\).*|\1|p' "$repo_dir/Dockerfile")
+pinned=$(awk -v prefix="$package@" '
+  /^RUN npm install .*--prefix \/opt\/carve / {
+    for (i = 1; i <= NF; i++) {
+      if (index($i, prefix) == 1) {
+        count++
+        version = substr($i, length(prefix) + 1)
+      }
+    }
+  }
+  END { if (count == 1) print version }
+' "$repo_dir/Dockerfile")
 
 if ! printf '%s\n' "$pinned" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
   echo "FAIL: expected an exact $package@major.minor.patch install in Dockerfile."
@@ -23,7 +33,7 @@ if [ "$mode" = local ]; then
   exit 0
 fi
 
-latest=$(npm view "$package@latest" version) || exit 1
+latest=$(npm view "$package@latest" version --json=false) || exit 1
 if [ -z "$latest" ]; then
   echo "FAIL: could not read the latest release of $package from npm."
   exit 1
