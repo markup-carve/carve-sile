@@ -2,5 +2,14 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
   "schedule": ["before 6am on monday"],
-  "labels": ["dependencies"]
+  "labels": ["dependencies"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^Dockerfile$/"],
+      "matchStrings": ["@markup-carve/carve@(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "@markup-carve/carve",
+      "datasourceTemplate": "npm"
+    }
+  ]
 }
