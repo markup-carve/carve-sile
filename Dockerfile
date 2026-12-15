@@ -1,8 +1,7 @@
 FROM node@sha256:dbb2466ce9312874d6fb2e7424c0b85a11ba3da17d1c322d0760c78c47d031ff AS build
 
-# The engine is the carve-js Carve 0.2 line (`main`), pinned by commit until
-# it is released. npm builds dist/ from the git checkout on install.
-RUN npm install --prefix /opt/carve --omit=dev --no-audit --no-fund github:markup-carve/carve-js#eea611f40875f6e6e08762e2e2689cf22bfce513 \
+# Install the published Carve CLI with its prebuilt dist/ files.
+RUN npm install --prefix /opt/carve --omit=dev --no-audit --no-fund @markup-carve/carve@0.2.2 \
     && git clone https://github.com/Omikhleia/resilient.sile.git /opt/resilient.sile \
     && cd /opt/resilient.sile \
     && git checkout 2fb06c6f21ca14ec8aa3b3a1d872762f04e6115c \

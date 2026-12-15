@@ -18,11 +18,10 @@ No Pandoc conversion is involved.
 - resilient.sile 4.2.0 or later
 - `carve` on `PATH`
 
-The Carve 0.2 engine is not released yet. Install the CLI of the carve-js
-`main` line from git; npm builds it on install:
+Install the published Carve CLI from npm:
 
 ```sh
-npm install -g github:markup-carve/carve-js#main
+npm install -g @markup-carve/carve@0.2.2
 ```
 
 The inputter calls `carve ast` for the tree and `carve diagnostics` for include
@@ -126,19 +125,18 @@ For a reproducible end-to-end run of both using SILE's official container image:
 
 ### Engine pin
 
-The `Dockerfile` installs the engine from git by commit
-(`github:markup-carve/carve-js#<sha>`), following the carve-js `main` branch.
-A check watches it:
+The `Dockerfile` pins an exact release of `@markup-carve/carve` from npm.
+Renovate tracks this version. To check the pin, run:
 
 ```sh
 ./scripts/check-engine-pin.sh
 ```
 
-`local` mode checks that the pin is a full commit SHA and runs on every push and
-pull request. `drift` mode compares it with the head of `main` from the GitHub
-API and runs daily from `.github/workflows/pin-drift.yml`; a pin behind the head
-exits 3, which files or updates one tracking issue and leaves the run green, and
-any other failure turns the run red. No argument runs both.
+Every push and pull request runs `local` mode to validate the version.
+The daily `.github/workflows/pin-drift.yml` workflow runs `drift` mode to
+compare it with npm’s `latest` tag. A mismatch exits 3 and files or updates
+one tracking issue while keeping the run green. Other failures turn the run
+red. No argument runs both checks.
 
 ### Upstream source pins
 
