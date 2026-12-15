@@ -1,11 +1,11 @@
-FROM node@sha256:0557ac14e0d45d02ed563067b82856ca5e7aa3437fa28d98d4350ea9c3d9494a AS build
+FROM node@sha256:dbb2466ce9312874d6fb2e7424c0b85a11ba3da17d1c322d0760c78c47d031ff AS build
 
 # The engine is the carve-js Carve 0.2 line (`main`), pinned by commit until
 # it is released. npm builds dist/ from the git checkout on install.
-RUN npm install --prefix /opt/carve --omit=dev --no-audit --no-fund github:markup-carve/carve-js#9d3996ef12a2c0d906be865618052fecbbf6872c \
+RUN npm install --prefix /opt/carve --omit=dev --no-audit --no-fund github:markup-carve/carve-js#eea611f40875f6e6e08762e2e2689cf22bfce513 \
     && git clone https://github.com/Omikhleia/resilient.sile.git /opt/resilient.sile \
     && cd /opt/resilient.sile \
-    && git checkout ae83dd9dda6f70112982b43845d154cef7abdbec \
+    && git checkout 2fb06c6f21ca14ec8aa3b3a1d872762f04e6115c \
     && git clone https://github.com/Omikhleia/grail.git /opt/grail \
     && cd /opt/grail && git checkout 4a7bb3fdbd14c9aa29992b7367ec8f7ad733d9d6 \
     && git clone https://github.com/Omikhleia/rough-lua.git /opt/rough \
@@ -49,7 +49,7 @@ RUN chmod +x /usr/local/bin/carve \
     && cd /opt/grail && luarocks make --deps-mode=none \
     && for addon in /opt/addons/*; do cd "$addon" && luarocks make --deps-mode=none; done \
     && cd /opt/resilient.sile \
-    && luarocks make --deps-mode=none rockspecs/resilient.sile-4.2.1-1.rockspec
+    && luarocks make --deps-mode=none rockspecs/resilient.sile-4.3.0-1.rockspec
 
 WORKDIR /work
 COPY . /work
