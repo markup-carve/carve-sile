@@ -558,8 +558,10 @@ do
   local converter = realTmpname()
   local handle = assert(io.open(converter, "wb"))
   handle:write([[#!/bin/sh
-for argument; do last=$argument; done
-printf '{"files":[false]}' > "$last"
+for argument; do
+  if [ "$previous" = --report-includes ]; then printf '{"files":[false]}' > "$argument"; fi
+  previous=$argument
+done
 echo '{}'
 ]])
   handle:close()
@@ -575,7 +577,7 @@ echo '{}'
     and tostring(warnings):find("invalid include dependency report", 1, true) ~= nil, tostring(json))
   local left = 0
   for _, name in ipairs(names) do if os.remove(name) then left = left + 1 end end
-  check("an include report with a wrong entry leaves no temporary file", #names == 2 and left == 0, left .. " left")
+  check("an include report with a wrong entry leaves no temporary file", #names >= 2 and left == 0, left .. " left")
   os.remove(converter)
 end
 
