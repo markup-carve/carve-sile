@@ -611,13 +611,11 @@ function Renderer:math (node)
   return createCommand("markdown:internal:math", { mode = node.display and "display" or "text" }, { node.value }, pos(node))
 end
 
---- Add every id the document gives to a block or an inline.
-local function collectIds (nodes, ids)
-  for _, node in ipairs(nodes or {}) do
-    if node.attrs and node.attrs.id then ids[node.attrs.id] = true end
-    if node.generatedId then ids[node.generatedId] = true end
-    collectIds(node.children, ids)
-    if node.caption then collectIds({ node.caption }, ids) end
+--- Add every id in a part of the tree, whichever field holds it.
+local function collectIds (part, ids)
+  for field, value in pairs(part or {}) do
+    if type(value) == "table" then collectIds(value, ids)
+    elseif field == "id" or field == "generatedId" then ids[value] = true end
   end
   return ids
 end
@@ -648,7 +646,7 @@ function Renderer:footnote_ref (node)
   if id then
     return createCommand("textsuperscript", {}, createCommand("markdown:internal:link", { src = "#" .. id }, nil, pos(node)), pos(node))
   end
-  self.usedIds = self.usedIds or collectIds(self.document and self.document.children, {})
+  self.usedIds = self.usedIds or collectIds(self.document, {})
   -- Two included files may use the same label for two notes.
   id = (self.notePrefix or "footnote:") .. label
   while self.usedIds[id] do id = id .. "+" end

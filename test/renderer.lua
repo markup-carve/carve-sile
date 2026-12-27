@@ -696,7 +696,7 @@ do
   local run = tonumber(first:match("^footnote:(%d+):"))
   notes = rendersNotes("A[^z]\n\n[^z]: Zed.\n")
   check("two documents of one SILE run share no note id", notes[1].options.id ~= first, first)
-  notes = rendersNotes(string.format('A[^z]\n\n[^z]: Zed.\n\n{id="footnote:%d:z"}\nText\n', run + 2))
+  notes = rendersNotes(string.format('A[^z]\n\n[^z]: Zed.\n\n::: box "[title]{id=footnote:%d:z}"\nText\n:::\n', run + 2))
   check("a note id differs from the ids of the document",
     notes[1].options.id == string.format("footnote:%d:z+", run + 2), notes[1].options.id)
 
