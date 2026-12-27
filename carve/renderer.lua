@@ -30,6 +30,32 @@ local function attrs (node, extraClass)
   return out
 end
 
+--- The attribute block as source text, which is what an unresolved reference prints.
+local function attributeSource (node)
+  local source, parts = node.attrs or {}, {}
+  if source.id then parts[#parts + 1] = "#" .. source.id end
+  for _, class in ipairs(source.classes or {}) do parts[#parts + 1] = "." .. class end
+  if node.lang then parts[#parts + 1] = ":" .. node.lang end
+  for _, pair in ipairs(source.keyValues or {}) do
+    local key, value = pair[1], pair[2]
+    if value == "" then
+      parts[#parts + 1] = key
+    elseif value:find("[%s\"'\\|}]") then
+      parts[#parts + 1] = key .. '="' .. value:gsub('[\\"]', "\\%0") .. '"'
+    else
+      parts[#parts + 1] = key .. "=" .. value
+    end
+  end
+  return #parts > 0 and "{" .. table.concat(parts, " ") .. "}" or ""
+end
+
+--- What follows the first bracket of a link or image whose key resolved to nothing.
+local function referenceSource (node)
+  local label = "[" .. node.key .. "]"
+  if node.refForm == "shortcut" then label = "" elseif node.refForm == "collapsed" then label = "[]" end
+  return label .. attributeSource(node)
+end
+
 local function asList (value)
   if value == nil then return {} end
   if type(value) ~= "table" or value.command then return { value } end
@@ -172,9 +198,14 @@ function Renderer:unsupported (node)
   return nil
 end
 
+-- 0.2 has no figure node: a caption belongs to the block it describes. That of
+-- an expanded include stands on its child already (C2-N-073).
+local function isCaptioned (node)
+  return node.caption ~= nil and not (node.type == "include" and node.children)
+end
+
 function Renderer:node (node)
-  -- 0.2 has no figure node: a caption belongs to the block it describes.
-  if node.caption and node.type ~= "table" and node.type ~= "figure_group" then return self:captioned(node) end
+  if isCaptioned(node) and node.type ~= "table" and node.type ~= "figure_group" then return self:captioned(node) end
   local handler = self[node.type]
   if not handler then return self:unsupported(node) end
   return handler(self, node)
@@ -226,17 +257,25 @@ function Renderer:block_quote (node)
   return createCommand("blockquote", attrs(node), self:children(node), pos(node))
 end
 
+--- The blocks of a container below its title and its bracket label.
+function Renderer:titledContent (node)
+  local content = {}
+  local function heading (class, text)
+    content[#content + 1] = createCommand("markdown:internal:paragraph", { class = class }, text, pos(node))
+  end
+  if node.title and #node.title > 0 then heading("admonition-title", self:children(node, "title")) end
+  if node.groupLabel and node.groupLabel ~= "" then heading("div-label", node.groupLabel) end
+  if #content == 0 then return self:children(node) end
+  for _, block in ipairs(asList(self:children(node))) do content[#content + 1] = block end
+  return content
+end
+
 function Renderer:div (node)
-  return createCommand("markdown:internal:div", attrs(node), self:children(node), pos(node))
+  return createCommand("markdown:internal:div", attrs(node), self:titledContent(node), pos(node))
 end
 
 function Renderer:admonition (node)
-  local options = attrs(node, "admonition " .. node.kind)
-  local content = asList(self:children(node))
-  if node.title and #node.title > 0 then
-    table.insert(content, 1, createCommand("markdown:internal:paragraph", { class = "admonition-title" }, self:children(node, "title"), pos(node)))
-  end
-  return createCommand("markdown:internal:div", options, content, pos(node))
+  return createCommand("markdown:internal:div", attrs(node, "admonition " .. node.kind), self:titledContent(node), pos(node))
 end
 
 -- A generated-content opener (`::: toc`, `::: footnotes`, `::: index` and the
@@ -247,11 +286,7 @@ end
 -- blocks written inside the opener are usually none, and are kept where they
 -- stand rather than dropped.
 function Renderer:directive (node)
-  local content = asList(self:children(node))
-  if node.title and #node.title > 0 then
-    table.insert(content, 1, createCommand("markdown:internal:paragraph", { class = "admonition-title" }, self:children(node, "title"), pos(node)))
-  end
-  return createCommand("markdown:internal:div", attrs(node, node.kind), content, pos(node))
+  return createCommand("markdown:internal:div", attrs(node, node.kind), self:titledContent(node), pos(node))
 end
 
 function Renderer:code_block (node)
@@ -272,7 +307,7 @@ end
 
 function Renderer:list_item (node)
   local bullet
-  if node.task then bullet = node.task.mark:match("%S") and "☑" or "☐" end
+  if node.task then bullet = node.task.mark == "x" and "☑" or "☐" end
   return createCommand("item", { bullet = bullet }, self:children(node), pos(node))
 end
 
@@ -389,7 +424,14 @@ function Renderer:superscript (node) return createCommand("textsuperscript", {},
 function Renderer:code (node) return createCommand("code", attrs(node), resolveNbsp(node.value), pos(node)) end
 function Renderer:literal_inline (node) return createCommand("code", attrs(node), resolveNbsp(node.value), pos(node)) end
 
+-- A reference that resolved to nothing keeps its source spelling (C2-I-085).
 function Renderer:link (node)
+  if node.key and not node.href then
+    local content = { "[" }
+    for _, item in ipairs(asList(self:children(node))) do content[#content + 1] = item end
+    content[#content + 1] = "]" .. referenceSource(node)
+    return content
+  end
   local options = attrs(node)
   options.src = node.href
   if node.tooltip then options.title = node.tooltip end
@@ -409,6 +451,7 @@ function Renderer:xref (node)
 end
 
 function Renderer:image (node)
+  if node.key and not node.src then return "![" .. (node.alt or "") .. "]" .. referenceSource(node) end
   local options = attrs(node)
   options.src = node.src
   if node.tooltip then options.title = node.tooltip end
@@ -441,7 +484,7 @@ function Renderer:footnote_ref (node)
   -- An undefined reference keeps its source spelling, as the HTML writer does.
   if not definition then
     SU.warn("Carve footnote '" .. tostring(label) .. "' has no definition")
-    return "[^" .. tostring(label) .. "]"
+    return "[^" .. tostring(label) .. "]" .. attributeSource(node)
   end
   local note = self.notes[definition]
   if note then
@@ -471,11 +514,41 @@ function Renderer:line_block (node) return createStructuredCommand("markdown:int
 function Renderer:line (node) return createCommand("markdown:internal:paragraph", {}, self:children(node), pos(node)) end
 function Renderer:definition_list (node) return createCommand("markdown:internal:paragraph", attrs(node), self:children(node), pos(node)) end
 function Renderer:section (node) return self:children(node) end
+
+local INCLUDE_OPTIONS = { "code", "lines", "region", "rows", "cols", "shift" }
+
+local function quoted (value)
+  return '"' .. value:gsub('[\\"]', "\\%0") .. '"'
+end
+
+--- An include directive in its canonical spelling (C2-W-058).
+local function includeSource (node)
+  local bare = node.path ~= "" and not node.path:find('[ #@}"]') and not node.path:find("“", 1, true)
+  local parts = { "{{", bare and node.path or quoted(node.path) }
+  if node.section then parts[#parts + 1] = "#" .. node.section end
+  for _, name in ipairs(INCLUDE_OPTIONS) do
+    local value = (node.options or {})[name]
+    if type(value) == "table" then
+      local names = {}
+      for i, item in ipairs(value) do names[i] = item:gsub('[\\",]', "\\%0") end
+      parts[#parts + 1] = "@" .. name .. ':"' .. table.concat(names, ",") .. '"'
+    elseif value == true or value == "" then
+      parts[#parts + 1] = "@" .. name
+    elseif value ~= nil then
+      value = tostring(value)
+      parts[#parts + 1] = "@" .. name .. ":" .. ((value:find("^[\"']") or value:find("[@} \t]")) and quoted(value) or value)
+    end
+  end
+  for _, entry in ipairs(node.invalid or {}) do parts[#parts + 1] = entry end
+  parts[#parts + 1] = "}}"
+  return table.concat(parts, " ")
+end
+
 -- An expanded include stands for its blocks; an unexpanded one is the
 -- directive as text, as the HTML writer renders it (C2-N-070).
 function Renderer:include (node)
   if node.children then return self:childrenInScope(node, self:fileScope(node, self.scope)) end
-  return createCommand("markdown:internal:paragraph", {}, "{{ " .. node.path .. " }}", pos(node))
+  return createCommand("markdown:internal:paragraph", {}, includeSource(node), pos(node))
 end
 function Renderer:definition_term (node) return createCommand("term", attrs(node), self:children(node), pos(node)) end
 function Renderer:definition_description (node) return createCommand("definition", attrs(node), self:children(node), pos(node)) end
@@ -526,7 +599,7 @@ function Renderer:figure_group (node)
     local rendered
     if child.type == "table" then
       rendered = self:table(child, PANEL_CLASS)
-    elseif child.caption then
+    elseif isCaptioned(child) then
       rendered = self:captioned(child, PANEL_CLASS)
     else
       rendered = self:node(child)

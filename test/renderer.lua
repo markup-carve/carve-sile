@@ -725,6 +725,81 @@ do
   check("a rowspan keeps an empty cell below its origin", got == "a|b/|c", got)
 end
 
+-- 16a. Only `x` checks a task box (C2-A-061); every other mark is a state of its own.
+do
+  local bullets = {}
+  for _, node in ipairs(tables(render("- [!] a\n- [/] b\n- [-] c\n- [?] d\n- [ ] e\n- [x] f\n"))) do
+    if node.command == "item" then bullets[#bullets + 1] = node.options.bullet end
+  end
+  check("a task with another mark than x is not checked", table.concat(bullets) == "☐☐☐☐☐☑", table.concat(bullets))
+end
+
+-- 16b. The title and the bracket label of a container open its content (C2-H-154, C2-H-157).
+do
+  for source, expected in pairs({
+    ['::: box "Essential /title/" [Part /A/]\nBody\n:::\n'] = "Essential title|Part /A/|Body",
+    ['::: note "Keep" [Part B]\nBody\n:::\n'] = "Keep|Part B|Body",
+    ["::: toc [Part C]\n:::\n"] = "Part C",
+    ["::: box\nBody\n:::\n"] = "Body",
+  }) do
+    local texts = {}
+    for _, node in ipairs(tables(render(source))) do
+      if node.command == "markdown:internal:paragraph" then texts[#texts + 1] = flatten(node) end
+    end
+    local got = table.concat(texts, "|")
+    check("a container opens with its title and label: " .. expected, got == expected, got)
+  end
+end
+
+-- 16c. A reference or an include that resolved to nothing prints its source spelling.
+do
+  local restrict = require("carve.restrict")
+  local function restricted (source)
+    local tree = restrict.tree(decoder.decode((bridge.convert(source, {}))), { directory = "/", base = "/", roots = {} })
+    return Renderer({}):render(tree)
+  end
+  local source = 'See [bogus][xyz] ![lost][xyz] [huh][] [^bad]{#i} [q][zz]{#a .b :de k="c \\"d" e custom-style=lua}.'
+  for name, convert in pairs({ trusted = render, restricted = restricted }) do
+    local tree = convert(source .. "\n")
+    check("an unresolved reference keeps its source spelling, " .. name, flatten(tree) == source, flatten(tree))
+    check("an unresolved reference makes no link, " .. name, firstCommand(tree, "markdown:internal:link") == nil)
+  end
+  local marked = render("[a *b*][gone]\n")
+  check("an unresolved reference keeps the markup of its text",
+    flatten(firstCommand(marked, "strong") or {}) == "b" and flatten(marked) == "[a b][gone]", flatten(marked))
+  for _, include in ipairs({
+    "{{ missing.crv #part @shift:1 }}",
+    '{{ "a b.crv" @code @region:x @lines:"1,3" @bogus:3 }}',
+    '{{ x.csv @code @rows:2-4 @cols:"a b,c" }}',
+  }) do
+    local text = flatten(render(include .. "\n"))
+    check("an unexpanded include keeps its selectors and options: " .. include, text == include, text)
+  end
+end
+
+-- 16d. The caption of an expanded include stands on its child already (C2-N-073).
+do
+  local base = os.tmpname()
+  os.remove(base)
+  pl.dir.makepath(base)
+  local handle = assert(io.open(base .. "/code.txt", "wb"))
+  handle:write("x = 1\n")
+  handle:close()
+  local function captions (source)
+    local json = bridge.convert(source, { include_root = base })
+    local texts = {}
+    for _, node in ipairs(tables(Renderer({}):render(decoder.decode(json)))) do
+      if node.command == "caption" then texts[#texts + 1] = flatten(node) end
+    end
+    return table.concat(texts, "|")
+  end
+  local got = captions("{{ code.txt @code }}\n^ Listing #: A\n")
+  check("a captioned include has one caption", got == "Listing 1: A", got)
+  got = captions("::: figure\n{{ code.txt @code }}\n^ (a) A\n:::\n^ Figure #: B\n")
+  check("a captioned include in a figure group has one caption", got == "(a) A|Figure 1: B", got)
+  pl.dir.rmtree(base)
+end
+
 -- 17. A node type without a handler degrades to its content instead of aborting.
 do
   local doc = { type = "document", children = {

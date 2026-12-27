@@ -112,7 +112,14 @@ local function restrictImage (node, options, source)
   node.children = { { type = "text", value = (node.alt and node.alt ~= "") and node.alt or "[image]" } }
 end
 
+--- A reference that resolved to nothing prints its attributes as text.
+local function printsAsSource (node)
+  return (node.type == "link" and node.key and not node.href) or (node.type == "image" and node.key and not node.src)
+    or node.type == "footnote_ref"
+end
+
 local function restrictNode (node, options, source)
+  if printsAsSource(node) then return end
   if node.type == "raw_block" or node.type == "raw_inline" then
     local format = tostring(node.format):lower()
     if COMMAND_FORMATS[format] then
