@@ -105,6 +105,7 @@ function Renderer:_init (options)
   self.shiftHeadings = SU.cast("integer", options.shift_headings or 0)
   self.scopes = {}
   self.notes = {}
+  self.noteIds = {}
   self.snippets = {}
   self.snippetStack = {}
   self.snippetCopies = {}
@@ -640,15 +641,6 @@ function Renderer:math (node)
   return createCommand("markdown:internal:math", { mode = node.display and "display" or "text" }, { node.value }, pos(node))
 end
 
---- Add every id in a part of the tree, whichever field holds it.
-local function collectIds (part, ids)
-  for field, value in pairs(part or {}) do
-    if type(value) == "table" then collectIds(value, ids)
-    elseif field == "id" or field == "generatedId" then ids[value] = true end
-  end
-  return ids
-end
-
 --- The definition a label names: in the file of the reference, then outward (C2-N-055).
 function Renderer:footnoteDefinition (label)
   local scope = self.scope
@@ -675,11 +667,11 @@ function Renderer:footnote_ref (node)
   if id then
     return createCommand("textsuperscript", {}, createCommand("markdown:internal:link", { src = "#" .. id }, nil, pos(node)), pos(node))
   end
-  self.usedIds = self.usedIds or collectIds(self.document, {})
+  -- No id that an author writes, in any file of a master document, holds a line break.
+  id = (self.notePrefix or "footnote:") .. label .. "\n"
   -- Two included files may use the same label for two notes.
-  id = (self.notePrefix or "footnote:") .. label
-  while self.usedIds[id] do id = id .. "+" end
-  self.usedIds[id] = true
+  while self.noteIds[id] do id = id .. "+" end
+  self.noteIds[id] = true
   self.notes[definition] = id
   local content = self:childrenInScope(definition, self.scopes[definition])
   return createCommand("markdown:internal:footnote", { id = id }, content, pos(node))

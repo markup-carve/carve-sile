@@ -754,7 +754,12 @@ do
   check("two documents of one SILE run share no note id", notes[1].options.id ~= first, first)
   notes = rendersNotes(string.format('A[^z]\n\n[^z]: Zed.\n\n::: box "[title]{id=footnote:%d:z}"\nText\n:::\n', run + 2))
   check("a note id differs from the ids of the document",
-    notes[1].options.id == string.format("footnote:%d:z+", run + 2), notes[1].options.id)
+    notes[1].options.id == string.format("footnote:%d:z\n", run + 2), notes[1].options.id)
+  local authored = string.format("footnote:%d:z", run + 4)
+  local other = render("{id=" .. authored .. "}\n= Other file\n")
+  notes = rendersNotes("A[^z]\n\n[^z]: Zed.\n")
+  check("a note id differs from the ids of the other files of a master document",
+    other.options.id == authored and notes[1].options.id == authored .. "\n", notes[1].options.id)
 
   local chain = { "Start[^1]\n" }
   for i = 1, 10 do chain[#chain + 1] = string.format("[^%d]: Next[^%d][^%d]\n", i, i + 1, i + 1) end
@@ -779,7 +784,7 @@ do
   for i, note in ipairs(notes) do texts[i], ids[i] = flatten(note), note.options.id end
   check("an included file's references read its own notes first",
     table.concat(texts, "|") == "Of the parent.|Of the child.|Outer.", table.concat(texts, "|"))
-  check("two notes with one label keep distinct ids", ids[1]:match("^footnote:%d+:n$") ~= nil and ids[2] == ids[1] .. "+", ids[2])
+  check("two notes with one label keep distinct ids", ids[1]:match("^footnote:%d+:n\n$") ~= nil and ids[2] == ids[1] .. "+", ids[2])
   check("a snippet reads the notes of the file that defines it",
     #marks == 2 and firstCommand(marks[1], "markdown:internal:link").options.src == "#" .. ids[2]
       and firstCommand(marks[2], "markdown:internal:link").options.src == "#" .. ids[2], #marks .. " marks")
