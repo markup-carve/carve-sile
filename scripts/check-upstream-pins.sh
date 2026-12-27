@@ -147,13 +147,14 @@ if [ "$(printf '%s\n%s\n' "$floor" "$built" | sort -V | head -1)" != "$floor" ];
   echo "FAIL: the image builds resilient.sile $built, below this project's floor of $floor."
   status=1
 else
-  rockspecs=$(api "repos/Omikhleia/resilient.sile/contents/rockspecs?ref=$resilient_sha" 2>/dev/null \
-    | python3 -c 'import json,sys
-try:
-    print("\n".join(e["name"] for e in json.load(sys.stdin)))
-except Exception:
-    pass' || true)
-  if ! printf '%s\n' "$rockspecs" | grep -qx "resilient.sile-$built-1.rockspec"; then
+  if ! listing=$(api "repos/Omikhleia/resilient.sile/contents/rockspecs?ref=$resilient_sha"); then
+    echo "FAIL: could not verify the pinned revision $resilient_sha: the GitHub API request for rockspecs/ failed."
+    status=1
+  elif ! rockspecs=$(printf '%s' "$listing" | python3 -c 'import json,sys
+print("\n".join(e["name"] for e in json.load(sys.stdin)))' 2>/dev/null); then
+    echo "FAIL: could not verify the pinned revision $resilient_sha: the GitHub API gave no file list for rockspecs/."
+    status=1
+  elif ! printf '%s\n' "$rockspecs" | grep -qx "resilient.sile-$built-1.rockspec"; then
     echo "FAIL: resilient.sile-$built-1.rockspec is not in rockspecs/ at the pinned revision $resilient_sha."
     echo "      the image builds a rockspec the cloned resilient.sile does not carry."
     status=1
