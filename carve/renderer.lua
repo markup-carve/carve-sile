@@ -107,9 +107,10 @@ function Renderer:_init (options)
   self.notes = {}
   self.snippets = {}
   self.snippetStack = {}
-  self.snippetNodes = 0
   self.snippetCopies = {}
-  self.textBudget = DERIVED_TEXT_BYTES
+  -- What the copies in the document may add, and those in the text of targets.
+  self.copyBudget = { nodes = SNIPPET_NODES, bytes = DERIVED_TEXT_BYTES }
+  self.targetBudget = { nodes = SNIPPET_NODES, bytes = DERIVED_TEXT_BYTES }
   self.referenceBudget = DERIVED_TEXT_BYTES
 end
 
@@ -168,8 +169,9 @@ function Renderer:render (document)
   self.document = document
   documentCount = documentCount + 1
   self.notePrefix = "footnote:" .. documentCount .. ":"
-  self.textBudget = math.max(DERIVED_TEXT_BYTES, DERIVED_TEXT_FACTOR * (document.srcByteLength or 0))
-  self.referenceBudget = self.textBudget
+  self.referenceBudget = math.max(DERIVED_TEXT_BYTES, DERIVED_TEXT_FACTOR * (document.srcByteLength or 0))
+  self.copyBudget.bytes = self.referenceBudget
+  self.targetBudget.bytes = self.referenceBudget
   local scope = self:fileScope(document)
   self:collectSnippets(document.children, scope)
   return self:childrenInScope(document, scope)
@@ -490,8 +492,12 @@ local SILENT = {
   critic_comment = true, comment = true, citation_group = true,
 }
 
+local function snippetSource (node)
+  return "{{ $" .. tostring(node.name) .. " }}"
+end
+
 --- Inline nodes as plain text; `symbols` also spells symbols, as a caption label does.
-local function plainText (nodes, symbols)
+function Renderer:plainText (nodes, symbols)
   local out = {}
   for _, node in ipairs(nodes or {}) do
     local kind, text = node.type, nil
@@ -506,31 +512,23 @@ local function plainText (nodes, symbols)
     elseif kind == "image" then text = node.alt
     elseif kind == "caption_number" then text = node.n and tostring(node.n)
     elseif kind == "symbol" and symbols then text = ":" .. node.name .. ":"
+    elseif kind == "snippet_use" then
+      text = self:withSnippetCopy(node, self.targetBudget, function (copy) return self:plainText(copy.children, symbols) end)
+        or snippetSource(node)
     elseif not SILENT[kind] and not (kind == "inline_extension" and node.name == "index") then
-      text = plainText(node.children, symbols)
+      text = self:plainText(node.children, symbols)
     end
     out[#out + 1] = text
   end
   return resolveNbsp(table.concat(out))
 end
 
---- Whether the plain text needs a snippet copy, which only the renderer makes.
-local function usesSnippet (nodes)
-  for _, node in ipairs(nodes or {}) do
-    if node.type == "snippet_use" or (not SILENT[node.type] and usesSnippet(node.children)) then return true end
-  end
-  return false
-end
-
---- The label and number that open a caption (`Figure 1`), or nil without a number.
+--- What opens a caption (`Figure 1`) as nodes and a number, or nil without a number.
 local function captionLabel (caption)
   for _, block in ipairs(caption.children or {}) do
     local before = {}
     for _, child in ipairs(block.type == "paragraph" and block.children or {}) do
-      if child.type == "caption_number" then
-        local label = plainText(before, true):gsub("%s+$", "")
-        return child.n and (label == "" and "" or label .. " ") .. child.n
-      end
+      if child.type == "caption_number" then return child.n and before, child.n end
       before[#before + 1] = child
     end
   end
@@ -547,37 +545,61 @@ local function panelLetter (index)
   return letters
 end
 
---- Collect the text a cross-reference to each heading and numbered caption shows (C2-H-096).
-local function collectTargets (nodes, headings, captions)
-  local function add (targets, id, text, panel)
-    if id and targets[id] == nil then targets[id] = { text = text, panel = panel } end
+--- Collect what a cross-reference to each heading and numbered caption shows
+-- (C2-H-096). `notes` gets the footnotes, which come after the text.
+local function collectTargets (nodes, headings, captions, notes, inNote)
+  local function add (targets, id, label, number, panel)
+    if id and targets[id] == nil then targets[id] = { label = label, number = number, panel = panel, inNote = inNote } end
   end
   for _, node in ipairs(nodes or {}) do
     local id = node.attrs and node.attrs.id
-    local label = node.caption and captionLabel(node.caption)
+    local label, number
+    if node.caption then label, number = captionLabel(node.caption) end
     if node.type == "heading" then
-      if not usesSnippet(node.children) then add(headings, id or node.generatedId, plainText(node.children)) end
+      add(headings, id or node.generatedId, node.children)
     elseif label then
-      add(captions, id, label)
+      add(captions, id, label, number)
       local panels = 0
       for _, child in ipairs(node.type == "figure_group" and node.children or {}) do
         if child.type == "table" or (child.caption and child.type ~= "figure_group") then
           panels = panels + 1
-          add(captions, child.attrs and child.attrs.id, label, panels)
+          add(captions, child.attrs and child.attrs.id, label, number, panels)
         end
       end
     end
-    if not HOLDS_NO_INCLUDE[node.type] then collectTargets(node.children, headings, captions) end
+    if node.type == "footnote" then
+      notes[#notes + 1] = node
+    elseif not HOLDS_NO_INCLUDE[node.type] then
+      collectTargets(node.children, headings, captions, notes, inNote)
+    end
   end
 end
 
-function Renderer:targetText (id)
+--- The heading or numbered caption with an id.
+function Renderer:target (id)
   if not self.headings then
     self.headings, self.captions = {}, {}
-    collectTargets(self.document and self.document.children, self.headings, self.captions)
+    local notes = {}
+    collectTargets(self.document and self.document.children, self.headings, self.captions, notes, false)
+    for _, note in ipairs(notes) do collectTargets(note.children, self.headings, self.captions, {}, true) end
   end
-  local target = self.headings[id] or self.captions[id]
+  return self.headings[id] or self.captions[id]
+end
+
+function Renderer:targetText (id)
+  local target = self:target(id)
   if not target then return nil end
+  if not target.text then
+    -- The target may use the very snippet that holds the reference.
+    local stack = self.snippetStack
+    self.snippetStack = {}
+    target.text = self:plainText(target.label, target.number ~= nil)
+    self.snippetStack = stack
+    if target.number then
+      local label = target.text:gsub("%s+$", "")
+      target.text = (label == "" and "" or label .. " ") .. target.number
+    end
+  end
   local letter = target.panel and panelLetter(target.panel) or ""
   local bytes = #target.text + #letter
   if bytes > self.referenceBudget then return nil end
@@ -586,13 +608,20 @@ function Renderer:targetText (id)
 end
 
 -- A cross-reference (`</#id>`); without `href` the name resolved to nothing,
--- and it is written as its source text, as the HTML writer does.
+-- and it is written as its source text, as the HTML writer does. The parser
+-- resolves none inside a snippet. The tree does not tell whether a note is
+-- typeset, so a target in one stays unresolved there.
 function Renderer:xref (node)
   if node.namespace == "footnote" then return self:footnote_ref(node) end
-  if not node.href then return "</#" .. node.key .. ">" end
+  local href = node.href
+  if not href and #self.snippetStack > 0 then
+    local target = self:target(node.key)
+    href = target and not target.inNote and "#" .. node.key
+  end
+  if not href then return "</#" .. node.key .. ">" end
   local options = attrs(node)
-  options.src = node.href
-  return createCommand("markdown:internal:link", options, { self:targetText(node.href:sub(2)) or node.key }, pos(node))
+  options.src = href
+  return createCommand("markdown:internal:link", options, { self:targetText(href:sub(2)) or node.key }, pos(node))
 end
 
 function Renderer:image (node)
@@ -837,17 +866,33 @@ function Renderer:snippetCopy (definition)
 end
 
 --- Whether the document's limits leave room for one more copy (C2-N-093, C2-N-094).
-function Renderer:admitCopy (use, definition, copy)
+local function admitCopy (use, definition, copy, budget)
   local count, bytes = copy.count, copy.bytes
   if use.mode == "block" or definition.attrs then
     count = count + 1
     bytes = bytes + #(use.mode == "block" and "paragraph" or "span") + textBytes(definition.attrs)
   end
   local cost = NODE_COST * count + bytes
-  if self.snippetNodes + count > SNIPPET_NODES or cost > self.textBudget then return false end
-  self.snippetNodes = self.snippetNodes + count
-  self.textBudget = self.textBudget - cost
+  if count > budget.nodes or cost > budget.bytes then return false end
+  budget.nodes = budget.nodes - count
+  budget.bytes = budget.bytes - cost
   return true
+end
+
+--- What `read` makes of the copy and its definition, or nil where the use
+-- cannot be expanded.
+function Renderer:withSnippetCopy (use, budget, read)
+  local definition = self.snippets[use.name]
+  if not definition or #self.snippetStack >= SNIPPET_DEPTH then return nil end
+  for _, open in ipairs(self.snippetStack) do
+    if open == definition then return nil end
+  end
+  local copy = self:snippetCopy(definition)
+  if not admitCopy(use, definition, copy, budget) then return nil end
+  table.insert(self.snippetStack, definition)
+  local result = read(copy, definition)
+  table.remove(self.snippetStack)
+  return result
 end
 
 -- The tree keeps the use; its copy exists only in the render view, which
@@ -855,23 +900,14 @@ end
 -- A use that cannot be expanded is its source spelling, a block use a
 -- paragraph of it. The definition's attributes go on the span or paragraph.
 function Renderer:snippet_use (node)
-  local definition = self.snippets[node.name]
-  local expand = definition ~= nil
-  for _, open in ipairs(self.snippetStack) do
-    if open == definition then expand = false end
-  end
-  if expand and #self.snippetStack + 1 > SNIPPET_DEPTH then expand = false end
-  local copy = expand and self:snippetCopy(definition)
-  local content, options
-  if copy and self:admitCopy(node, definition, copy) then
-    table.insert(self.snippetStack, definition)
-    content = self:childrenInScope(copy, self.scopes[definition])
-    table.remove(self.snippetStack)
+  local options = {}
+  local content = self:withSnippetCopy(node, self.copyBudget, function (copy, definition)
     options = attrs(definition)
-  else
-    SU.warn("Carve snippet use {{ $" .. tostring(node.name) .. " }} was not expanded")
-    content = "{{ $" .. tostring(node.name) .. " }}"
-    options = {}
+    return self:childrenInScope(copy, self.scopes[definition])
+  end)
+  if not content then
+    content = snippetSource(node)
+    SU.warn("Carve snippet use " .. content .. " was not expanded")
   end
   if node.mode == "block" then
     local command = next(options) and "markdown:internal:div" or "markdown:internal:paragraph"

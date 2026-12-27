@@ -945,7 +945,20 @@ do
     .. "^ Figure #: G\n\n{#t}\n| a |\n^ Table #: T\n")
   check("a cross-reference shows the number of its caption", got == "#g=Figure 1 #b=Figure 1b #t=Table 1", got)
   got = linkTexts("{$s}: Blue\n\n</#plan>\n\n{#plan}\n= My {{ $s }} plan\n")
-  check("a cross-reference to a heading with a snippet shows the id", got == "#plan=plan", got)
+  check("a cross-reference to a heading with a snippet shows its text", got == "#plan=My Blue plan", got)
+  got = linkTexts("{$s}: Blue {{ $t }} {{ $s }}\n\n{$t}: /deep/\n\n</#plan>\n\n{#plan}\n= My {{ $s }} {{ $gone }}\n")
+  check("the text of a heading spells what cannot be expanded", got == "#plan=My Blue deep {{ $s }} {{ $gone }}", got)
+  got = linkTexts("{$s}: Plan\n\n</#t>\n\n{#t}\n| a |\n^ {{ $s }} #: T\n")
+  check("a cross-reference to a caption with a snippet shows its label", got == "#t=Plan 1", got)
+  local inside = "{$s}: Blue </#plan> </#t> </#gone> </#deep>\n\n{{ $s }}\n\nA[^n]\n\n{#plan}\n= My plan\n\n"
+    .. "{#t}\n| a |\n^ Table #: T\n\n[^n]: N\n\n  {#deep}\n  = Deep\n"
+  got = linkTexts(inside)
+  check("a cross-reference inside a snippet resolves", got == "#plan=My plan #t=Table 1", got)
+  got = flatten(render(inside))
+  check("a cross-reference inside a snippet without a target keeps its source",
+    got:find("Blue My plan Table 1 </#gone> </#deep>", 1, true) ~= nil, got)
+  got = linkTexts("{$s}: Blue </#plan>\n\n{{ $s }}\n\n{#plan}\n= My {{ $s }} plan\n")
+  check("a snippet may refer to a heading that uses it", got == "#plan=My Blue  plan #plan=My Blue  plan", got)
   got = linkTexts("{$s}: Blue\n\n</#plan>\n\n{#plan}\n= My plan^[I like {{ $s }}]\n")
   check("a snippet in a note of the heading changes nothing", got == "#plan=My plan", got)
   got = linkTexts("</#hidden>\n\n[^unused]: Note.\n\n  {#hidden}\n  = Hidden\n")
@@ -984,6 +997,11 @@ do
   text = flatten(render("{#h}\n= " .. string.rep("Z", 20000) .. "\n\n" .. string.rep("</#h>\n\n", 60)))
   check("cross-reference texts stop at the derived text budget", #text:gsub("[^Z]", "") == 51 * 20000
     and #text:gsub("[^h]", "") == 10, #text:gsub("[^Z]", "") / 20000 .. " copies")
+  local parts = { "{$s0}: " .. string.rep("Z", 1000) .. "\n" }
+  for i = 1, 15 do parts[#parts + 1] = string.format("{$s%d}: {{ $s%d }}{{ $s%d }}\n", i, i - 1, i - 1) end
+  parts[#parts + 1] = "{$r}: </#h>\n\n{#h}\n= {{ $s15 }}\n\n</#h>\n\n{{ $r }}\n"
+  text = flatten(render(table.concat(parts, "\n")))
+  check("a heading of nested snippets keeps to the budget", #text < 4e6, #text .. " bytes")
 end
 
 -- 18d. A run of text and soft breaks is one string.

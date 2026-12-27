@@ -199,8 +199,8 @@ those of the file that includes it.
 ### Cross-references and snippets
 
 `</#id>` shows the text of the heading it points at, or the label and number
-of a captioned block, such as `Table 2`. For a heading that uses a snippet it
-shows the id, and inside a snippet it prints as its source. Snippet copies drop
+of a captioned block, such as `Table 2`. Inside a snippet it does the same,
+except that a target inside a footnote prints as its source. Snippet copies drop
 the ids inside the snippet, which would otherwise repeat with every use.
 
 The text that snippet copies add to a document is limited to 1,000,000 bytes or
