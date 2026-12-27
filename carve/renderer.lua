@@ -348,6 +348,24 @@ local function tableRows (node)
   return rows, headRows
 end
 
+--- The share of the line each column takes. A column without a width of its own
+-- gets an equal part of what the others leave; widths beyond the line shrink to it.
+local function columnShares (columns, count)
+  local shares, declared, open = {}, 0, count
+  for i = 1, count do
+    shares[i] = columns[i] and columns[i].width
+    if shares[i] then declared, open = declared + shares[i], open - 1 end
+  end
+  local rest = declared < 1 and (1 - declared) / open or 1 / count
+  local total = 0
+  for i = 1, count do
+    shares[i] = shares[i] or rest
+    total = total + shares[i]
+  end
+  for i = 1, count do shares[i] = shares[i] / math.max(total, 1) end
+  return shares
+end
+
 --- A caption node holds blocks; SILE's caption takes the inline content.
 function Renderer:captionContent (caption)
   local content = {}
@@ -361,9 +379,11 @@ end
 
 function Renderer:table (node, extraClass)
   local rows, headRows = tableRows(node)
-  local columns = rows[1] and #(rows[1].children or {}) or 1
-  local widths = {}
-  for i = 1, columns do widths[i] = string.format("%.5f%%lw", 99.9 / columns) end
+  local columns = node.columns or {}
+  local count = #columns
+  for _, row in ipairs(rows) do count = math.max(count, #(row.children or {})) end
+  local widths = columnShares(columns, math.max(count, 1))
+  for i, share in ipairs(widths) do widths[i] = string.format("%.5f%%lw", 99.9 * share) end
   -- The engine publishes each origin's resolved colspan/rowspan; a marker no
   -- origin covers is blocked and stays an ordinary cell. ptable spans columns
   -- only, so a position covered from above keeps an empty cell per strip.
@@ -388,7 +408,7 @@ function Renderer:table (node, extraClass)
     for c, cell in ipairs(row.children or {}) do
       local cover = cell.span ~= nil and covered[r .. ":" .. c] or nil
       if not cover then
-        cells[#cells + 1] = self:node(cell)
+        cells[#cells + 1] = self:table_cell(cell, columns[c])
       elseif cover.above and cover.first then
         cells[#cells + 1] = createStructuredCommand("cell", { span = cover.cols > 1 and cover.cols or nil }, {}, pos(cell))
       end
@@ -414,8 +434,9 @@ end
 
 function Renderer:cell_paragraph (node) return self:children(node) end
 
-function Renderer:table_cell (node)
-  local options = { halign = node.align }
+-- A cell's own alignment wins over that of its column (C2-B-213).
+function Renderer:table_cell (node, column)
+  local options = { halign = node.align or (column and (column.resolvedAlign or column.align)) }
   if node.span == nil and (node.colspan or 1) > 1 then options.span = node.colspan end
   return createStructuredCommand("cell", options, self:children(node), pos(node))
 end

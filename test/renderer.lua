@@ -632,6 +632,32 @@ do
   pl.dir.rmtree(base)
 end
 
+-- 14a. Column count, widths and alignment come from the table's column records.
+do
+  local function layout (source)
+    local tree = render(source)
+    local aligns = {}
+    for _, node in ipairs(tables(tree)) do
+      if node.command == "cell" then aligns[#aligns + 1] = tostring(node.options.halign) end
+    end
+    return firstCommand(tree, "ptable").options.cols, table.concat(aligns, " ")
+  end
+  local cols, aligns = layout("| a | b |\n| x | y | z |\n")
+  check("a table has as many columns as its widest row", cols == "33.30000%lw 33.30000%lw 33.30000%lw", cols)
+  check("a cell without an alignment has none", aligns == "nil nil nil nil nil", aligns)
+  cols, aligns = layout('{aligns="right,center" widths="25,75"}\n| a | b |\n| x |{<} y |\n')
+  check("a table keeps its column widths", cols == "24.97500%lw 74.92500%lw", cols)
+  check("a cell takes the alignment of its column unless it has its own", aligns == "right center right left", aligns)
+  cols = layout('{widths="40"}\n| a | b | c |\n')
+  check("columns without a width share what the others leave", cols == "39.96000%lw 29.97000%lw 29.97000%lw", cols)
+  cols = layout('{widths="60,90"}\n| a | b |\n')
+  check("column widths beyond the line shrink to it", cols == "39.96000%lw 59.94000%lw", cols)
+  cols = layout('{widths="60,60"}\n| a | b | c |\n')
+  check("a column that the others leave no room for keeps some", cols:match("^39%.%d+%%lw 39%.%d+%%lw 21%.%d+%%lw$") ~= nil, cols)
+  aligns = select(2, layout("|= Name |={>} Price |\n| tea | 2 |\n"))
+  check("an alignment in the head applies to its column", aligns == "nil right nil right", aligns)
+end
+
 -- 15. A `+` continuation row joins onto the cell above with one space.
 do
   local text = flatten(render("|= a |= b |\n| 1 | 2 |\n+ x | y |\n"))
