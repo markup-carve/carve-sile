@@ -31,6 +31,16 @@ echo "PASS: examples/smoke.crv -> smoke.pdf"
 sile -o "$work_dir/composite-figure.pdf" -u inputters.carve "$repo_dir/examples/composite-figure.crv"
 test -s composite-figure.pdf
 echo "PASS: examples/composite-figure.crv -> composite-figure.pdf"
+# A repeated footnote reference takes its number from the run before. The note
+# starts chapter two, where the class counts from 1 again.
+printf '= One\n\nA[^a]\n\n= Two\n\nB[^b] C[^b]\n\n[^a]: Note a.\n\n[^b]: Note b[^b].\n' > notes.crv
+sile -o "$work_dir/notes.pdf" -u inputters.carve notes.crv > notes.log 2>&1 || { cat notes.log; exit 1; }
+sile -o "$work_dir/notes.pdf" -u inputters.carve notes.crv > notes.log 2>&1 || { cat notes.log; exit 1; }
+if grep -Eq 'not yet been resolved|unresolved label|please rerun' notes.log; then
+  cat notes.log
+  exit 1
+fi
+echo "PASS: repeated footnote references resolve in the second run"
 # SILE prints one [n] per shipped page.
 sile -o "$work_dir/page-break.pdf" -u inputters.carve "$repo_dir/examples/page-break.crv" > page-break.log 2>&1 \
   || { cat page-break.log; exit 1; }

@@ -181,9 +181,10 @@ does not produce as its own node cannot be recovered here.
 ### Footnotes
 
 A note is typeset once, at its first reference. Every later reference to it is
-a superscript link that repeats the note's number, counted from the start of
-the document. A class that restarts its footnote numbers, at each chapter for
-example, shows another number at the note itself.
+a superscript link that repeats the note's number. SILE knows that number only
+from the run before, as with a table of contents: a document with such a
+reference needs a second `sile` run. The first one prints "missing reference" in
+its place and asks for the rerun.
 
 A reference in an included file reads that file's own definitions first, then
 those of the file that includes it.
@@ -191,12 +192,14 @@ those of the file that includes it.
 ### Cross-references and snippets
 
 `</#id>` shows the text of the heading it points at, or the label and number
-of a captioned block, such as `Table 2`. Snippet copies drop the ids inside
-the snippet, which would otherwise repeat with every use.
+of a captioned block, such as `Table 2`. For a heading that uses a snippet it
+shows the id, and inside a snippet it prints as its source. Snippet copies drop
+the ids inside the snippet, which would otherwise repeat with every use.
 
-The text that snippet copies and cross-references add to a document is limited
-to 1,000,000 bytes or eight times the source, whichever is more. Beyond that a
-snippet use prints as its source and a cross-reference shows its id.
+The text that snippet copies add to a document is limited to 1,000,000 bytes or
+eight times the source, whichever is more, and so is the text of
+cross-references. Beyond that a snippet use prints as its source and a
+cross-reference shows its id.
 
 ### Composite figures render as one numbered unit
 

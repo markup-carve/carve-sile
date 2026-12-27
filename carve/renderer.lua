@@ -40,7 +40,7 @@ local function attributeSource (node)
     local key, value = pair[1], pair[2]
     if value == "" then
       parts[#parts + 1] = key
-    elseif value:find("[%s\"'\\|}]") then
+    elseif value:find("[%s\"'\\|}]") or value:find("\194\160", 1, true) then
       parts[#parts + 1] = key .. '="' .. value:gsub('[\\"]', "\\%0") .. '"'
     else
       parts[#parts + 1] = key .. "=" .. value
@@ -92,8 +92,9 @@ end
 -- data/limits.json `snippet_depth` and `snippet_nodes` (C2-N-093).
 local SNIPPET_DEPTH, SNIPPET_NODES = 16, 100000
 
--- C2-H-201: the bytes that snippet copies and cross-reference texts may add to
--- one document, a fixed number or a multiple of its source, whichever is more.
+-- C2-H-201: the bytes that snippet copies may add to one document, a fixed
+-- number or a multiple of its source, whichever is more. Cross-reference texts
+-- get as much again: the tree does not tell what the engine left them.
 local DERIVED_TEXT_BYTES, DERIVED_TEXT_FACTOR = 1000000, 8
 
 function Renderer:_init (options)
@@ -101,19 +102,12 @@ function Renderer:_init (options)
   self.scopes = {}
   self.notes = {}
   self.noteIds = {}
-  self.noteCount = 0
   self.snippets = {}
   self.snippetStack = {}
   self.snippetNodes = 0
   self.snippetCopies = {}
   self.textBudget = DERIVED_TEXT_BYTES
-end
-
---- Take `bytes` from the budget for derived text, or return false.
-function Renderer:chargeText (bytes)
-  if bytes > self.textBudget then return false end
-  self.textBudget = self.textBudget - bytes
-  return true
+  self.referenceBudget = DERIVED_TEXT_BYTES
 end
 
 -- Blocks no include stands inside, which the registry does not enter.
@@ -170,14 +164,10 @@ function Renderer:render (document)
   end
   self.document = document
   self.textBudget = math.max(DERIVED_TEXT_BYTES, DERIVED_TEXT_FACTOR * (document.srcByteLength or 0))
+  self.referenceBudget = self.textBudget
   local scope = self:fileScope(document)
   self:collectSnippets(document.children, scope)
-  local tree = self:childrenInScope(document, scope)
-  -- A note with a second reference needs an id for that reference to link to.
-  for _, note in pairs(self.notes) do
-    if note.repeated then note.command[1] = createCommand("markdown:internal:div", { id = note.anchor }, note.command[1]) end
-  end
-  return tree
+  return self:childrenInScope(document, scope)
 end
 
 function Renderer:children (node, field)
@@ -356,7 +346,8 @@ local function columnShares (columns, count)
     shares[i] = columns[i] and columns[i].width
     if shares[i] then declared, open = declared + shares[i], open - 1 end
   end
-  local rest = declared < 1 and (1 - declared) / open or 1 / count
+  -- 0.7 + 0.2 + 0.1 is just under 1, which leaves no room either.
+  local rest = declared < 1 - 1e-6 and (1 - declared) / open or 1 / count
   local total = 0
   for i = 1, count do
     shares[i] = shares[i] or rest
@@ -518,6 +509,14 @@ local function plainText (nodes, symbols)
   return resolveNbsp(table.concat(out))
 end
 
+--- Whether the text needs a snippet copy, which only the renderer makes.
+local function usesSnippet (nodes)
+  for _, node in ipairs(nodes or {}) do
+    if node.type == "snippet_use" or usesSnippet(node.children) then return true end
+  end
+  return false
+end
+
 --- The label and number that open a caption (`Figure 1`), or nil without a number.
 local function captionLabel (caption)
   for _, block in ipairs(caption.children or {}) do
@@ -545,21 +544,21 @@ end
 
 --- Collect the text a cross-reference to each heading and numbered caption shows (C2-H-096).
 local function collectTargets (nodes, headings, captions)
-  local function add (targets, id, text)
-    if id and targets[id] == nil then targets[id] = text end
+  local function add (targets, id, text, panel)
+    if id and targets[id] == nil then targets[id] = { text = text, panel = panel } end
   end
   for _, node in ipairs(nodes or {}) do
     local id = node.attrs and node.attrs.id
     local label = node.caption and captionLabel(node.caption)
     if node.type == "heading" then
-      add(headings, id or node.generatedId, plainText(node.children))
+      if not usesSnippet(node.children) then add(headings, id or node.generatedId, plainText(node.children)) end
     elseif label then
       add(captions, id, label)
       local panels = 0
       for _, child in ipairs(node.type == "figure_group" and node.children or {}) do
         if child.type == "table" or (child.caption and child.type ~= "figure_group") then
           panels = panels + 1
-          add(captions, child.attrs and child.attrs.id, label .. panelLetter(panels))
+          add(captions, child.attrs and child.attrs.id, label, panels)
         end
       end
     end
@@ -572,21 +571,23 @@ function Renderer:targetText (id)
     self.headings, self.captions = {}, {}
     collectTargets(self.document and self.document.children, self.headings, self.captions)
   end
-  return self.headings[id] or self.captions[id]
+  local target = self.headings[id] or self.captions[id]
+  if not target then return nil end
+  local letter = target.panel and panelLetter(target.panel) or ""
+  local bytes = #target.text + #letter
+  if bytes > self.referenceBudget then return nil end
+  self.referenceBudget = self.referenceBudget - bytes
+  return target.text .. letter
 end
 
 -- A cross-reference (`</#id>`); without `href` the name resolved to nothing,
 -- and it is written as its source text, as the HTML writer does.
 function Renderer:xref (node)
   if node.namespace == "footnote" then return self:footnote_ref(node) end
-  -- The engine leaves a reference inside a snippet definition unresolved.
-  local text = self:targetText(node.href and node.href:sub(2) or node.key)
-  local href = node.href or (text and "#" .. node.key)
-  if not href then return "</#" .. node.key .. ">" end
-  if not text or not self:chargeText(#text) then text = node.key end
+  if not node.href then return "</#" .. node.key .. ">" end
   local options = attrs(node)
-  options.src = href
-  return createCommand("markdown:internal:link", options, { text }, pos(node))
+  options.src = node.href
+  return createCommand("markdown:internal:link", options, { self:targetText(node.href:sub(2)) or node.key }, pos(node))
 end
 
 function Renderer:image (node)
@@ -616,7 +617,9 @@ function Renderer:footnoteDefinition (label)
 end
 
 -- The first reference typesets the note; each later one repeats its number as
--- a link (C2-H-087), also a reference inside the note itself.
+-- a link (C2-H-087), also a reference inside the note itself. The class numbers
+-- the notes, so the number comes from the label Resilient sets in the note: a
+-- link without content prints what its label stands for.
 function Renderer:footnote_ref (node)
   local label = node.key
   local definition = self:footnoteDefinition(label)
@@ -625,26 +628,20 @@ function Renderer:footnote_ref (node)
     SU.warn("Carve footnote '" .. tostring(label) .. "' has no definition")
     return "[^" .. tostring(label) .. "]" .. attributeSource(node)
   end
-  local note = self.notes[definition]
-  if note then
-    note.repeated = true
-    local link = createCommand("markdown:internal:link", { src = "#" .. note.anchor }, { tostring(note.number) }, pos(node))
-    return createCommand("textsuperscript", {}, link, pos(node))
+  local id = self.notes[definition]
+  if id then
+    return createCommand("textsuperscript", {}, createCommand("markdown:internal:link", { src = "#" .. id }, nil, pos(node)), pos(node))
   end
-  self.noteCount = self.noteCount + 1
-  note = { number = self.noteCount, anchor = "carve:footnote:" .. self.noteCount }
-  self.notes[definition] = note
   -- Two files may use the same label for two notes.
-  local id = label
-  while self.noteIds[id] do id = id .. "-" .. note.number end
+  id = "footnote:" .. label
+  while self.noteIds[id] do id = id .. "+" end
   self.noteIds[id] = true
+  self.notes[definition] = id
   local content = self:childrenInScope(definition, self.scopes[definition])
-  note.command = createCommand("markdown:internal:footnote", { id = id }, content, pos(node))
-  return note.command
+  return createCommand("markdown:internal:footnote", { id = id }, content, pos(node))
 end
 
 function Renderer:inline_footnote (node)
-  self.noteCount = self.noteCount + 1
   return createCommand("markdown:internal:footnote", {}, self:children(node), pos(node))
 end
 
@@ -831,8 +828,10 @@ function Renderer:admitCopy (use, definition, copy)
     count = count + 1
     bytes = bytes + #(use.mode == "block" and "paragraph" or "span") + textBytes(definition.attrs)
   end
-  if self.snippetNodes + count > SNIPPET_NODES or not self:chargeText(NODE_COST * count + bytes) then return false end
+  local cost = NODE_COST * count + bytes
+  if self.snippetNodes + count > SNIPPET_NODES or cost > self.textBudget then return false end
   self.snippetNodes = self.snippetNodes + count
+  self.textBudget = self.textBudget - cost
   return true
 end
 

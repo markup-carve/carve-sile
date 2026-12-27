@@ -652,6 +652,8 @@ do
   check("columns without a width share what the others leave", cols == "39.96000%lw 29.97000%lw 29.97000%lw", cols)
   cols = layout('{widths="60,90"}\n| a | b |\n')
   check("column widths beyond the line shrink to it", cols == "39.96000%lw 59.94000%lw", cols)
+  cols = layout('{widths="70,20,10"}\n| a | b | c | d |\n')
+  check("widths that fill the line leave no column empty", cols:match("lw 19%.98000%%lw$") ~= nil, cols)
   cols = layout('{widths="60,60"}\n| a | b | c |\n')
   check("a column that the others leave no room for keeps some", cols:match("^39%.%d+%%lw 39%.%d+%%lw 21%.%d+%%lw$") ~= nil, cols)
   aligns = select(2, layout("|= Name |={>} Price |\n| tea | 2 |\n"))
@@ -687,12 +689,8 @@ do
   notes, marks = rendersNotes("A[^z] B^[in] C[^y] D[^y]\n\n[^z]: Zed.\n\n[^y]: Why.\n")
   check("a repeated reference typesets no second note", #notes == 3 and #marks == 1, #notes .. " notes")
   local link = marks[1] and firstCommand(marks[1], "markdown:internal:link")
-  check("a repeated reference shows the number of its note", link ~= nil and flatten(link) == "3", link and flatten(link))
-  local target = link and notes[3] and firstCommand(notes[3], "markdown:internal:div")
-  check("a repeated reference links to its note", target ~= nil and link.options.src == "#" .. target.options.id
-    and flatten(target) == "Why.", link and link.options.src)
-  check("a note with one reference gets no link target", notes[1] ~= nil
-    and firstCommand(notes[1], "markdown:internal:div") == nil)
+  check("a repeated reference takes its number from the label of its note", link ~= nil and flatten(link) == ""
+    and link.options.src == "#" .. notes[3].options.id and flatten(notes[3]) == "Why.", link and link.options.src)
 
   local chain = { "Start[^1]\n" }
   for i = 1, 10 do chain[#chain + 1] = string.format("[^%d]: Next[^%d][^%d]\n", i, i + 1, i + 1) end
@@ -717,9 +715,10 @@ do
   for i, note in ipairs(notes) do texts[i], ids[i] = flatten(note), note.options.id end
   check("an included file's references read its own notes first",
     table.concat(texts, "|") == "Of the parent.|Of the child.|Outer.", table.concat(texts, "|"))
-  check("two notes with one label keep distinct ids", ids[1] == "n" and ids[2] ~= "n" and ids[2] ~= nil, ids[2])
+  check("two notes with one label keep distinct ids", ids[1] == "footnote:n" and ids[2] == "footnote:n+", ids[2])
   check("a snippet reads the notes of the file that defines it",
-    #marks == 2 and flatten(marks[1]) == "2" and flatten(marks[2]) == "2", #marks .. " marks")
+    #marks == 2 and firstCommand(marks[1], "markdown:internal:link").options.src == "#footnote:n+"
+      and firstCommand(marks[2], "markdown:internal:link").options.src == "#footnote:n+", #marks .. " marks")
   pl.dir.rmtree(base)
 end
 
@@ -881,8 +880,10 @@ do
   got = linkTexts("</#g> </#b> </#t>\n\n{#g}\n::: figure\n![a](a.png)\n^ (a) A\n\n{#b}\n![b](b.png)\n^ (b) B\n:::\n"
     .. "^ Figure #: G\n\n{#t}\n| a |\n^ Table #: T\n")
   check("a cross-reference shows the number of its caption", got == "#g=Figure 1 #b=Figure 1b #t=Table 1", got)
-  got = linkTexts("{$s}: </#plan>\n\n{#plan}\n= Plan B\n\n{{ $s }}\n")
-  check("a cross-reference in a snippet resolves", got == "#plan=Plan B", got)
+  got = linkTexts("{$s}: Blue\n\n</#plan>\n\n{#plan}\n= My {{ $s }} plan\n")
+  check("a cross-reference to a heading with a snippet shows the id", got == "#plan=plan", got)
+  got = linkTexts("</#hidden>\n\n[^unused]: Note.\n\n  {#hidden}\n  = Hidden\n")
+  check("a cross-reference to a heading that is not typeset is no link", got == "", got)
   got = linkTexts("{#x}\n[y](/u)\n\n</#x>\n")
   check("a cross-reference to a paragraph stays unresolved", got == "/u=y", got)
 end
