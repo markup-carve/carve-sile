@@ -40,7 +40,7 @@ if grep -Eq 'not yet been resolved|unresolved label|please rerun' notes.log; the
   cat notes.log
   exit 1
 fi
-number=$(sile -e 'print("number=" .. tostring(dofile("notes.ref")["footnote:1:b"].number)); os.exit(0)' 2>&1 || true)
+number=$(sile -e 'print("number=" .. tostring(dofile("notes.ref")["footnote:1:b\n"].number)); os.exit(0)' 2>&1 || true)
 case $number in
   *number=1*) ;;
   *) echo "FAIL: the repeated reference shows another number than its note: $number"; cat notes.ref; exit 1 ;;
