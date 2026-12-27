@@ -39,3 +39,5 @@ jobs:
         run: ./scripts/check-upstream-pins.sh local
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Test the messages of the pin check
+        run: ./test/pins.sh

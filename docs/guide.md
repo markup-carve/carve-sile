@@ -4,7 +4,7 @@ Experimental [Carve](https://markup-carve.github.io/carve/) input support for
 [SILE](https://sile-typesetter.org/) and
 [resilient.sile](https://github.com/Omikhleia/resilient.sile).
 
-The inputter consumes the Carve 0.2 tree (AST contract 2.0) directly:
+The inputter consumes the Carve 0.2 tree (AST contract 3.0) directly:
 
 ```text
 .crv -> carve ast -> Carve tree -> native Lua renderer -> SILE -> PDF
@@ -117,11 +117,15 @@ including that the installed engine emits `figure_group` at all - and
 additionally typesets `examples/smoke.crv` and `examples/composite-figure.crv`
 when SILE is available.
 
-For a reproducible end-to-end run of both using SILE's official container image:
+For a reproducible end-to-end run of these using SILE's official container
+image:
 
 ```sh
 ./test/container.sh
 ```
+
+`test/pins.sh` checks the pin script's messages with a stand-in for `curl`. It
+runs on the host and needs `python3`.
 
 ### Engine pin
 
@@ -166,13 +170,15 @@ GitHub API, so the two compared values never share a source. A repository the
 `Dockerfile` clones but the policy file does not name is a failure, which keeps
 a new source from entering the image unwatched. The check also confirms the
 `resilient.sile` rockspec the image builds meets the floor and exists at the
-revision actually cloned.
+revision actually cloned. When the GitHub API gives no usable answer, the check
+fails and says that it could not verify the revision.
 
 ## Current scope
 
 The renderer maps the Carve 0.2 tree directly to Resilient's SILE
-commands. Unknown node types are errors rather than silently discarded content;
-documented fallbacks warn when no first-class Resilient command exists.
+commands. An unknown node type prints its fallback, or else its content as plain
+text, with a warning that names the type; documented fallbacks warn when no
+first-class Resilient command exists.
 
 The renderer can only map what the engine emits, so what a construct becomes on
 the page is still decided one layer down. A construct the published Carve engine
