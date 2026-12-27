@@ -30,6 +30,32 @@ local function attrs (node, extraClass)
   return out
 end
 
+--- The attribute block as source text, which is what an unresolved reference prints.
+local function attributeSource (node)
+  local source, parts = node.attrs or {}, {}
+  if source.id then parts[#parts + 1] = "#" .. source.id end
+  for _, class in ipairs(source.classes or {}) do parts[#parts + 1] = "." .. class end
+  if node.lang then parts[#parts + 1] = ":" .. node.lang end
+  for _, pair in ipairs(source.keyValues or {}) do
+    local key, value = pair[1], pair[2]
+    if value == "" then
+      parts[#parts + 1] = key
+    elseif value:find("[%s\"'\\|}]") or value:find("\194\160", 1, true) then
+      parts[#parts + 1] = key .. '="' .. value:gsub('[\\"]', "\\%0") .. '"'
+    else
+      parts[#parts + 1] = key .. "=" .. value
+    end
+  end
+  return #parts > 0 and "{" .. table.concat(parts, " ") .. "}" or ""
+end
+
+--- What follows the first bracket of a link or image whose key resolved to nothing.
+local function referenceSource (node)
+  local label = "[" .. node.key .. "]"
+  if node.refForm == "shortcut" then label = "" elseif node.refForm == "collapsed" then label = "[]" end
+  return label .. attributeSource(node)
+end
+
 local function asList (value)
   if value == nil then return {} end
   if type(value) ~= "table" or value.command then return { value } end
@@ -66,12 +92,25 @@ end
 -- data/limits.json `snippet_depth` and `snippet_nodes` (C2-N-093).
 local SNIPPET_DEPTH, SNIPPET_NODES = 16, 100000
 
+-- C2-H-201: the bytes that snippet copies may add to one document, a fixed
+-- number or a multiple of its source, whichever is more. Cross-reference texts
+-- get as much again: the tree does not tell what the engine left them.
+local DERIVED_TEXT_BYTES, DERIVED_TEXT_FACTOR = 1000000, 8
+
+-- How many documents this SILE run rendered. SILE keeps one list of labels for
+-- a master document and all the files it includes.
+local documentCount = 0
+
 function Renderer:_init (options)
   self.shiftHeadings = SU.cast("integer", options.shift_headings or 0)
-  self.footnotes = {}
+  self.scopes = {}
+  self.notes = {}
   self.snippets = {}
   self.snippetStack = {}
   self.snippetNodes = 0
+  self.snippetCopies = {}
+  self.textBudget = DERIVED_TEXT_BYTES
+  self.referenceBudget = DERIVED_TEXT_BYTES
 end
 
 -- Blocks no include stands inside, which the registry does not enter.
@@ -84,39 +123,71 @@ local HOLDS_NO_INCLUDE = {
 
 -- C2-N-090: the first definition of a name wins, in document order, those of
 -- an expanded include too, wherever the include stands (`- {{ a.crv }}`).
-function Renderer:collectSnippets (nodes)
+function Renderer:collectSnippets (nodes, scope)
   for _, node in ipairs(nodes or {}) do
     if node.type == "snippet_definition" then
-      if self.snippets[node.name] == nil then self.snippets[node.name] = node end
+      if self.snippets[node.name] == nil then
+        self.snippets[node.name] = node
+        self.scopes[node] = scope
+      end
     elseif not HOLDS_NO_INCLUDE[node.type] then
-      self:collectSnippets(node.children)
+      local inner = node.type == "include" and node.children and self:fileScope(node, scope) or scope
+      self:collectSnippets(node.children, inner)
     end
   end
+end
+
+--- The scope of the document or of an expanded include: the footnotes that file
+-- defines, the first of a repeated label, and the scope of the including file.
+function Renderer:fileScope (file, outer)
+  local scope = self.scopes[file]
+  if scope then return scope end
+  scope = { outer = outer, footnotes = {} }
+  self.scopes[file] = scope
+  for _, node in ipairs(file.children or {}) do
+    if node.type == "footnote" then
+      self.scopes[node] = scope
+      if scope.footnotes[node.key] == nil then scope.footnotes[node.key] = node end
+    end
+  end
+  return scope
+end
+
+function Renderer:childrenInScope (node, scope)
+  local outer = self.scope
+  self.scope = scope or outer
+  local content = self:children(node)
+  self.scope = outer
+  return content
 end
 
 function Renderer:render (document)
   if type(document) ~= "table" or document.type ~= "document" then
     SU.error("Carve parser output is not a Carve document tree")
   end
-  for _, node in ipairs(document.children or {}) do
-    if node.type == "footnote" and self.footnotes[node.key] == nil then self.footnotes[node.key] = node end
-  end
-  self:collectSnippets(document.children)
-  return self:children(document)
+  self.document = document
+  documentCount = documentCount + 1
+  self.notePrefix = "footnote:" .. documentCount .. ":"
+  self.textBudget = math.max(DERIVED_TEXT_BYTES, DERIVED_TEXT_FACTOR * (document.srcByteLength or 0))
+  self.referenceBudget = self.textBudget
+  local scope = self:fileScope(document)
+  self:collectSnippets(document.children, scope)
+  return self:childrenInScope(document, scope)
 end
 
 function Renderer:children (node, field)
-  local output = {}
+  -- Adjacent strings are joined once, when the run ends.
+  local output, run = {}, {}
   for _, child in ipairs(node[field or "children"] or {}) do
     local rendered = self:node(child)
-    if rendered ~= nil then
-      if type(rendered) == "string" and type(output[#output]) == "string" then
-        output[#output] = output[#output] .. rendered
-      else
-        output[#output + 1] = rendered
-      end
+    if type(rendered) == "string" then
+      run[#run + 1] = rendered
+    elseif rendered ~= nil then
+      if #run > 0 then output[#output + 1], run = table.concat(run), {} end
+      output[#output + 1] = rendered
     end
   end
+  if #run > 0 then output[#output + 1] = table.concat(run) end
   if #output == 1 then return output[1] end
   return output
 end
@@ -138,9 +209,14 @@ function Renderer:unsupported (node)
   return nil
 end
 
+-- 0.2 has no figure node: a caption belongs to the block it describes. That of
+-- an expanded include stands on its child already (C2-N-073).
+local function isCaptioned (node)
+  return node.caption ~= nil and not (node.type == "include" and node.children)
+end
+
 function Renderer:node (node)
-  -- 0.2 has no figure node: a caption belongs to the block it describes.
-  if node.caption and node.type ~= "table" and node.type ~= "figure_group" then return self:captioned(node) end
+  if isCaptioned(node) and node.type ~= "table" and node.type ~= "figure_group" then return self:captioned(node) end
   local handler = self[node.type]
   if not handler then return self:unsupported(node) end
   return handler(self, node)
@@ -192,17 +268,25 @@ function Renderer:block_quote (node)
   return createCommand("blockquote", attrs(node), self:children(node), pos(node))
 end
 
+--- The blocks of a container below its title and its bracket label.
+function Renderer:titledContent (node)
+  local content = {}
+  local function heading (class, text)
+    content[#content + 1] = createCommand("markdown:internal:paragraph", { class = class }, text, pos(node))
+  end
+  if node.title and #node.title > 0 then heading("admonition-title", self:children(node, "title")) end
+  if node.groupLabel and node.groupLabel ~= "" then heading("div-label", node.groupLabel) end
+  if #content == 0 then return self:children(node) end
+  for _, block in ipairs(asList(self:children(node))) do content[#content + 1] = block end
+  return content
+end
+
 function Renderer:div (node)
-  return createCommand("markdown:internal:div", attrs(node), self:children(node), pos(node))
+  return createCommand("markdown:internal:div", attrs(node), self:titledContent(node), pos(node))
 end
 
 function Renderer:admonition (node)
-  local options = attrs(node, "admonition " .. node.kind)
-  local content = asList(self:children(node))
-  if node.title and #node.title > 0 then
-    table.insert(content, 1, createCommand("markdown:internal:paragraph", { class = "admonition-title" }, self:children(node, "title"), pos(node)))
-  end
-  return createCommand("markdown:internal:div", options, content, pos(node))
+  return createCommand("markdown:internal:div", attrs(node, "admonition " .. node.kind), self:titledContent(node), pos(node))
 end
 
 -- A generated-content opener (`::: toc`, `::: footnotes`, `::: index` and the
@@ -213,11 +297,7 @@ end
 -- blocks written inside the opener are usually none, and are kept where they
 -- stand rather than dropped.
 function Renderer:directive (node)
-  local content = asList(self:children(node))
-  if node.title and #node.title > 0 then
-    table.insert(content, 1, createCommand("markdown:internal:paragraph", { class = "admonition-title" }, self:children(node, "title"), pos(node)))
-  end
-  return createCommand("markdown:internal:div", attrs(node, node.kind), content, pos(node))
+  return createCommand("markdown:internal:div", attrs(node, node.kind), self:titledContent(node), pos(node))
 end
 
 function Renderer:code_block (node)
@@ -232,13 +312,20 @@ end
 function Renderer:list (node)
   local content = asList(self:children(node))
   local marker = node.marker or {}
-  if marker.kind ~= "ordered" then return createStructuredCommand("itemize", {}, content, pos(node)) end
-  return createStructuredCommand("enumerate", { start = marker.start or 1 }, content, pos(node))
+  local list
+  if marker.kind == "ordered" then
+    list = createStructuredCommand("enumerate", { start = marker.start or 1 }, content, pos(node))
+  else
+    list = createStructuredCommand("itemize", {}, content, pos(node))
+  end
+  -- The list commands read no attributes.
+  local options = attrs(node)
+  return next(options) and createCommand("markdown:internal:div", options, list, pos(node)) or list
 end
 
 function Renderer:list_item (node)
   local bullet
-  if node.task then bullet = node.task.mark:match("%S") and "☑" or "☐" end
+  if node.task then bullet = node.task.mark == "x" and "☑" or "☐" end
   return createCommand("item", { bullet = bullet }, self:children(node), pos(node))
 end
 
@@ -256,6 +343,25 @@ local function tableRows (node)
   return rows, headRows
 end
 
+--- The share of the line each column takes. A column without a width of its own
+-- gets an equal part of what the others leave; widths beyond the line shrink to it.
+local function columnShares (columns, count)
+  local shares, declared, open = {}, 0, count
+  for i = 1, count do
+    shares[i] = columns[i] and columns[i].width
+    if shares[i] then declared, open = declared + shares[i], open - 1 end
+  end
+  -- 0.7 + 0.2 + 0.1 is just under 1, which leaves no room either.
+  local rest = declared < 1 - 1e-6 and (1 - declared) / open or 1 / count
+  local total = 0
+  for i = 1, count do
+    shares[i] = shares[i] or rest
+    total = total + shares[i]
+  end
+  for i = 1, count do shares[i] = shares[i] / math.max(total, 1) end
+  return shares
+end
+
 --- A caption node holds blocks; SILE's caption takes the inline content.
 function Renderer:captionContent (caption)
   local content = {}
@@ -269,9 +375,11 @@ end
 
 function Renderer:table (node, extraClass)
   local rows, headRows = tableRows(node)
-  local columns = rows[1] and #(rows[1].children or {}) or 1
-  local widths = {}
-  for i = 1, columns do widths[i] = string.format("%.5f%%lw", 99.9 / columns) end
+  local columns = node.columns or {}
+  local count = #columns
+  for _, row in ipairs(rows) do count = math.max(count, #(row.children or {})) end
+  local widths = columnShares(columns, math.max(count, 1))
+  for i, share in ipairs(widths) do widths[i] = string.format("%.5f%%lw", 99.9 * share) end
   -- The engine publishes each origin's resolved colspan/rowspan; a marker no
   -- origin covers is blocked and stays an ordinary cell. ptable spans columns
   -- only, so a position covered from above keeps an empty cell per strip.
@@ -296,7 +404,7 @@ function Renderer:table (node, extraClass)
     for c, cell in ipairs(row.children or {}) do
       local cover = cell.span ~= nil and covered[r .. ":" .. c] or nil
       if not cover then
-        cells[#cells + 1] = self:node(cell)
+        cells[#cells + 1] = self:table_cell(cell, columns[c])
       elseif cover.above and cover.first then
         cells[#cells + 1] = createStructuredCommand("cell", { span = cover.cols > 1 and cover.cols or nil }, {}, pos(cell))
       end
@@ -322,8 +430,9 @@ end
 
 function Renderer:cell_paragraph (node) return self:children(node) end
 
-function Renderer:table_cell (node)
-  local options = { halign = node.align }
+-- A cell's own alignment wins over that of its column (C2-B-213).
+function Renderer:table_cell (node, column)
+  local options = { halign = node.align or (column and (column.resolvedAlign or column.align)) }
   if node.span == nil and (node.colspan or 1) > 1 then options.span = node.colspan end
   return createStructuredCommand("cell", options, self:children(node), pos(node))
 end
@@ -355,7 +464,14 @@ function Renderer:superscript (node) return createCommand("textsuperscript", {},
 function Renderer:code (node) return createCommand("code", attrs(node), resolveNbsp(node.value), pos(node)) end
 function Renderer:literal_inline (node) return createCommand("code", attrs(node), resolveNbsp(node.value), pos(node)) end
 
+-- A reference that resolved to nothing keeps its source spelling (C2-I-085).
 function Renderer:link (node)
+  if node.key and not node.href then
+    local content = { "[" }
+    for _, item in ipairs(asList(self:children(node))) do content[#content + 1] = item end
+    content[#content + 1] = "]" .. referenceSource(node)
+    return content
+  end
   local options = attrs(node)
   options.src = node.href
   if node.tooltip then options.title = node.tooltip end
@@ -363,7 +479,110 @@ function Renderer:link (node)
 end
 
 function Renderer:autolink (node)
-  return createCommand("markdown:internal:link", { src = node.href }, { node.text or node.href }, pos(node))
+  local options = attrs(node)
+  options.src = node.href
+  return createCommand("markdown:internal:link", options, { node.text or node.href }, pos(node))
+end
+
+-- Inline types that add nothing to the text a cross-reference takes over.
+local SILENT = {
+  footnote_ref = true, inline_footnote = true, xref = true, symbol = true, raw_inline = true,
+  critic_comment = true, comment = true, citation_group = true,
+}
+
+--- Inline nodes as plain text; `symbols` also spells symbols, as a caption label does.
+local function plainText (nodes, symbols)
+  local out = {}
+  for _, node in ipairs(nodes or {}) do
+    local kind, text = node.type, nil
+    if kind == "text" or kind == "code" or kind == "math" or kind == "literal_inline" then text = node.value
+    elseif kind == "non_breaking_space" then text = NBSP
+    elseif kind == "soft_break" or kind == "hard_break" then text = " "
+    elseif kind == "smart_punctuation" then text = node.glyph or node.value
+    elseif kind == "abbreviation" then text = node.key
+    elseif kind == "mention" then text = "@" .. node.target
+    elseif kind == "tag" then text = "#" .. node.name
+    elseif kind == "autolink" then text = node.text or node.href
+    elseif kind == "image" then text = node.alt
+    elseif kind == "caption_number" then text = node.n and tostring(node.n)
+    elseif kind == "symbol" and symbols then text = ":" .. node.name .. ":"
+    elseif not SILENT[kind] and not (kind == "inline_extension" and node.name == "index") then
+      text = plainText(node.children, symbols)
+    end
+    out[#out + 1] = text
+  end
+  return resolveNbsp(table.concat(out))
+end
+
+--- Whether the plain text needs a snippet copy, which only the renderer makes.
+local function usesSnippet (nodes)
+  for _, node in ipairs(nodes or {}) do
+    if node.type == "snippet_use" or (not SILENT[node.type] and usesSnippet(node.children)) then return true end
+  end
+  return false
+end
+
+--- The label and number that open a caption (`Figure 1`), or nil without a number.
+local function captionLabel (caption)
+  for _, block in ipairs(caption.children or {}) do
+    local before = {}
+    for _, child in ipairs(block.type == "paragraph" and block.children or {}) do
+      if child.type == "caption_number" then
+        local label = plainText(before, true):gsub("%s+$", "")
+        return child.n and (label == "" and "" or label .. " ") .. child.n
+      end
+      before[#before + 1] = child
+    end
+  end
+  return nil
+end
+
+--- The letter of a panel: a to z, then aa.
+local function panelLetter (index)
+  local letters = ""
+  while index > 0 do
+    letters = string.char(97 + (index - 1) % 26) .. letters
+    index = math.floor((index - 1) / 26)
+  end
+  return letters
+end
+
+--- Collect the text a cross-reference to each heading and numbered caption shows (C2-H-096).
+local function collectTargets (nodes, headings, captions)
+  local function add (targets, id, text, panel)
+    if id and targets[id] == nil then targets[id] = { text = text, panel = panel } end
+  end
+  for _, node in ipairs(nodes or {}) do
+    local id = node.attrs and node.attrs.id
+    local label = node.caption and captionLabel(node.caption)
+    if node.type == "heading" then
+      if not usesSnippet(node.children) then add(headings, id or node.generatedId, plainText(node.children)) end
+    elseif label then
+      add(captions, id, label)
+      local panels = 0
+      for _, child in ipairs(node.type == "figure_group" and node.children or {}) do
+        if child.type == "table" or (child.caption and child.type ~= "figure_group") then
+          panels = panels + 1
+          add(captions, child.attrs and child.attrs.id, label, panels)
+        end
+      end
+    end
+    if not HOLDS_NO_INCLUDE[node.type] then collectTargets(node.children, headings, captions) end
+  end
+end
+
+function Renderer:targetText (id)
+  if not self.headings then
+    self.headings, self.captions = {}, {}
+    collectTargets(self.document and self.document.children, self.headings, self.captions)
+  end
+  local target = self.headings[id] or self.captions[id]
+  if not target then return nil end
+  local letter = target.panel and panelLetter(target.panel) or ""
+  local bytes = #target.text + #letter
+  if bytes > self.referenceBudget then return nil end
+  self.referenceBudget = self.referenceBudget - bytes
+  return target.text .. letter
 end
 
 -- A cross-reference (`</#id>`); without `href` the name resolved to nothing,
@@ -371,10 +590,13 @@ end
 function Renderer:xref (node)
   if node.namespace == "footnote" then return self:footnote_ref(node) end
   if not node.href then return "</#" .. node.key .. ">" end
-  return createCommand("markdown:internal:link", { src = node.href }, { node.key }, pos(node))
+  local options = attrs(node)
+  options.src = node.href
+  return createCommand("markdown:internal:link", options, { self:targetText(node.href:sub(2)) or node.key }, pos(node))
 end
 
 function Renderer:image (node)
+  if node.key and not node.src then return "![" .. (node.alt or "") .. "]" .. referenceSource(node) end
   local options = attrs(node)
   options.src = node.src
   if node.tooltip then options.title = node.tooltip end
@@ -389,15 +611,49 @@ function Renderer:math (node)
   return createCommand("markdown:internal:math", { mode = node.display and "display" or "text" }, { node.value }, pos(node))
 end
 
+--- Add every id in a part of the tree, whichever field holds it.
+local function collectIds (part, ids)
+  for field, value in pairs(part or {}) do
+    if type(value) == "table" then collectIds(value, ids)
+    elseif field == "id" or field == "generatedId" then ids[value] = true end
+  end
+  return ids
+end
+
+--- The definition a label names: in the file of the reference, then outward (C2-N-055).
+function Renderer:footnoteDefinition (label)
+  local scope = self.scope
+  while scope do
+    if scope.footnotes[label] then return scope.footnotes[label] end
+    scope = scope.outer
+  end
+  return nil
+end
+
+-- The first reference typesets the note; each later one repeats its number as
+-- a link (C2-H-087), also a reference inside the note itself. The class numbers
+-- the notes, so the number comes from the label Resilient sets in the note: a
+-- link without content prints what its label stands for.
 function Renderer:footnote_ref (node)
   local label = node.key
-  local note = label and self.footnotes[label] or nil
+  local definition = self:footnoteDefinition(label)
   -- An undefined reference keeps its source spelling, as the HTML writer does.
-  if not note then
+  if not definition then
     SU.warn("Carve footnote '" .. tostring(label) .. "' has no definition")
-    return "[^" .. tostring(label) .. "]"
+    return "[^" .. tostring(label) .. "]" .. attributeSource(node)
   end
-  return createCommand("markdown:internal:footnote", { id = label }, self:children(note), pos(node))
+  local id = self.notes[definition]
+  if id then
+    return createCommand("textsuperscript", {}, createCommand("markdown:internal:link", { src = "#" .. id }, nil, pos(node)), pos(node))
+  end
+  self.usedIds = self.usedIds or collectIds(self.document, {})
+  -- Two included files may use the same label for two notes.
+  id = (self.notePrefix or "footnote:") .. label
+  while self.usedIds[id] do id = id .. "+" end
+  self.usedIds[id] = true
+  self.notes[definition] = id
+  local content = self:childrenInScope(definition, self.scopes[definition])
+  return createCommand("markdown:internal:footnote", { id = id }, content, pos(node))
 end
 
 function Renderer:inline_footnote (node)
@@ -409,11 +665,41 @@ function Renderer:line_block (node) return createStructuredCommand("markdown:int
 function Renderer:line (node) return createCommand("markdown:internal:paragraph", {}, self:children(node), pos(node)) end
 function Renderer:definition_list (node) return createCommand("markdown:internal:paragraph", attrs(node), self:children(node), pos(node)) end
 function Renderer:section (node) return self:children(node) end
+
+local INCLUDE_OPTIONS = { "code", "lines", "region", "rows", "cols", "shift" }
+
+local function quoted (value)
+  return '"' .. value:gsub('[\\"]', "\\%0") .. '"'
+end
+
+--- An include directive in its canonical spelling (C2-W-058).
+local function includeSource (node)
+  local bare = node.path ~= "" and not node.path:find('[ #@}"]') and not node.path:find("“", 1, true)
+  local parts = { "{{", bare and node.path or quoted(node.path) }
+  if node.section then parts[#parts + 1] = "#" .. node.section end
+  for _, name in ipairs(INCLUDE_OPTIONS) do
+    local value = (node.options or {})[name]
+    if type(value) == "table" then
+      local names = {}
+      for i, item in ipairs(value) do names[i] = item:gsub('[\\",]', "\\%0") end
+      parts[#parts + 1] = "@" .. name .. ':"' .. table.concat(names, ",") .. '"'
+    elseif value == true or value == "" then
+      parts[#parts + 1] = "@" .. name
+    elseif value ~= nil then
+      value = tostring(value)
+      parts[#parts + 1] = "@" .. name .. ":" .. ((value:find("^[\"']") or value:find("[@} \t]")) and quoted(value) or value)
+    end
+  end
+  for _, entry in ipairs(node.invalid or {}) do parts[#parts + 1] = entry end
+  parts[#parts + 1] = "}}"
+  return table.concat(parts, " ")
+end
+
 -- An expanded include stands for its blocks; an unexpanded one is the
 -- directive as text, as the HTML writer renders it (C2-N-070).
 function Renderer:include (node)
-  if node.children then return self:children(node) end
-  return createCommand("markdown:internal:paragraph", {}, "{{ " .. node.path .. " }}", pos(node))
+  if node.children then return self:childrenInScope(node, self:fileScope(node, self.scope)) end
+  return createCommand("markdown:internal:paragraph", {}, includeSource(node), pos(node))
 end
 function Renderer:definition_term (node) return createCommand("term", attrs(node), self:children(node), pos(node)) end
 function Renderer:definition_description (node) return createCommand("definition", attrs(node), self:children(node), pos(node)) end
@@ -464,7 +750,7 @@ function Renderer:figure_group (node)
     local rendered
     if child.type == "table" then
       rendered = self:table(child, PANEL_CLASS)
-    elseif child.caption then
+    elseif isCaptioned(child) then
       rendered = self:captioned(child, PANEL_CLASS)
     else
       rendered = self:node(child)
@@ -500,12 +786,68 @@ function Renderer:inline_extension (node)
   return createCommand("markdown:internal:span", attrs(node, "extension " .. node.name), self:children(node, field), pos(node))
 end
 
-local function countNodes (nodes)
-  local count = 0
-  for _, node in ipairs(nodes or {}) do
-    if type(node) == "table" then count = count + 1 + countNodes(node.children) end
+-- C2-N-094: a node of a copy costs this much and the bytes of its strings.
+local NODE_COST = 32
+
+-- What the parser resolved rather than read; it is no part of the cost.
+local RESOLVED_FIELDS = { pos = true, segments = true, number = true, n = true, expansion = true }
+
+local function textBytes (value)
+  if type(value) == "string" then return #value end
+  local bytes = 0
+  for _, item in pairs(type(value) == "table" and value or {}) do bytes = bytes + textBytes(item) end
+  return bytes
+end
+
+--- Copy nodes without their ids, which would repeat with every use (C2-N-092).
+-- Returns the copy, its number of nodes and the bytes of its strings.
+local function copyNodes (nodes)
+  local copies, count, bytes = {}, 0, 0
+  for i, node in ipairs(nodes or {}) do
+    local copy = {}
+    count = count + 1
+    for field, value in pairs(node) do
+      if field == "attrs" then
+        copy.attrs = { classes = value.classes, keyValues = value.keyValues }
+        bytes = bytes + textBytes(copy.attrs)
+      elseif type(value) == "table" and type(value[1]) == "table" and value[1].type then
+        local innerCount, innerBytes
+        copy[field], innerCount, innerBytes = copyNodes(value)
+        count, bytes = count + innerCount, bytes + innerBytes
+      else
+        copy[field] = value
+        local resolved = RESOLVED_FIELDS[field] or ((field == "href" or field == "src" or field == "tooltip") and node.key)
+        if not resolved then bytes = bytes + textBytes(value) end
+      end
+    end
+    copies[i] = copy
   end
-  return count
+  return copies, count, bytes
+end
+
+--- The copy of a definition that every use of it renders.
+function Renderer:snippetCopy (definition)
+  local copy = self.snippetCopies[definition]
+  if not copy then
+    copy = {}
+    copy.children, copy.count, copy.bytes = copyNodes(definition.children)
+    self.snippetCopies[definition] = copy
+  end
+  return copy
+end
+
+--- Whether the document's limits leave room for one more copy (C2-N-093, C2-N-094).
+function Renderer:admitCopy (use, definition, copy)
+  local count, bytes = copy.count, copy.bytes
+  if use.mode == "block" or definition.attrs then
+    count = count + 1
+    bytes = bytes + #(use.mode == "block" and "paragraph" or "span") + textBytes(definition.attrs)
+  end
+  local cost = NODE_COST * count + bytes
+  if self.snippetNodes + count > SNIPPET_NODES or cost > self.textBudget then return false end
+  self.snippetNodes = self.snippetNodes + count
+  self.textBudget = self.textBudget - cost
+  return true
 end
 
 -- The tree keeps the use; its copy exists only in the render view, which
@@ -519,13 +861,11 @@ function Renderer:snippet_use (node)
     if open == definition then expand = false end
   end
   if expand and #self.snippetStack + 1 > SNIPPET_DEPTH then expand = false end
-  local cost = expand and countNodes(definition.children) + 1 or 0
-  if expand and self.snippetNodes + cost > SNIPPET_NODES then expand = false end
+  local copy = expand and self:snippetCopy(definition)
   local content, options
-  if expand then
-    self.snippetNodes = self.snippetNodes + cost
+  if copy and self:admitCopy(node, definition, copy) then
     table.insert(self.snippetStack, definition)
-    content = self:children(definition)
+    content = self:childrenInScope(copy, self.scopes[definition])
     table.remove(self.snippetStack)
     options = attrs(definition)
   else

@@ -632,10 +632,102 @@ do
   pl.dir.rmtree(base)
 end
 
+-- 14a. Column count, widths and alignment come from the table's column records.
+do
+  local function layout (source)
+    local tree = render(source)
+    local aligns = {}
+    for _, node in ipairs(tables(tree)) do
+      if node.command == "cell" then aligns[#aligns + 1] = tostring(node.options.halign) end
+    end
+    return firstCommand(tree, "ptable").options.cols, table.concat(aligns, " ")
+  end
+  local cols, aligns = layout("| a | b |\n| x | y | z |\n")
+  check("a table has as many columns as its widest row", cols == "33.30000%lw 33.30000%lw 33.30000%lw", cols)
+  check("a cell without an alignment has none", aligns == "nil nil nil nil nil", aligns)
+  cols, aligns = layout('{aligns="right,center" widths="25,75"}\n| a | b |\n| x |{<} y |\n')
+  check("a table keeps its column widths", cols == "24.97500%lw 74.92500%lw", cols)
+  check("a cell takes the alignment of its column unless it has its own", aligns == "right center right left", aligns)
+  cols = layout('{widths="40"}\n| a | b | c |\n')
+  check("columns without a width share what the others leave", cols == "39.96000%lw 29.97000%lw 29.97000%lw", cols)
+  cols = layout('{widths="60,90"}\n| a | b |\n')
+  check("column widths beyond the line shrink to it", cols == "39.96000%lw 59.94000%lw", cols)
+  cols = layout('{widths="70,20,10"}\n| a | b | c | d |\n')
+  check("widths that fill the line leave no column empty", cols:match("lw 19%.98000%%lw$") ~= nil, cols)
+  cols = layout('{widths="60,60"}\n| a | b | c |\n')
+  check("a column that the others leave no room for keeps some", cols:match("^39%.%d+%%lw 39%.%d+%%lw 21%.%d+%%lw$") ~= nil, cols)
+  aligns = select(2, layout("|= Name |={>} Price |\n| tea | 2 |\n"))
+  check("an alignment in the head applies to its column", aligns == "nil right nil right", aligns)
+end
+
 -- 15. A `+` continuation row joins onto the cell above with one space.
 do
   local text = flatten(render("|= a |= b |\n| 1 | 2 |\n+ x | y |\n"))
   check("a continuation row joins its cell with one space", text:find("1 x", 1, true) ~= nil, text)
+end
+
+-- 15a. A note is typeset once, at its first reference (C2-H-087), and an
+-- included file reads its own definitions before those outside it (C2-N-055).
+do
+  local function notesIn (tree)
+    local notes, marks = {}, {}
+    for _, node in ipairs(tables(tree)) do
+      if node.command == "markdown:internal:footnote" then notes[#notes + 1] = node end
+      if node.command == "textsuperscript" then marks[#marks + 1] = node end
+    end
+    return notes, marks
+  end
+  local function rendersNotes (source)
+    local ok, tree = pcall(render, source)
+    if not ok then return {}, {}, tostring(tree):sub(1, 200) end
+    return notesIn(tree)
+  end
+
+  local notes, marks, err = rendersNotes("A[^a]\n\n[^a]: B[^a]\n")
+  check("a note that refers to itself is one note", #notes == 1 and #marks == 1, err or #notes .. " notes")
+
+  notes, marks = rendersNotes("A[^z] B^[in] C[^y] D[^y]\n\n[^z]: Zed.\n\n[^y]: Why.\n")
+  check("a repeated reference typesets no second note", #notes == 3 and #marks == 1, #notes .. " notes")
+  local link = marks[1] and firstCommand(marks[1], "markdown:internal:link")
+  check("a repeated reference takes its number from the label of its note", link ~= nil and flatten(link) == ""
+    and link.options.src == "#" .. notes[3].options.id and flatten(notes[3]) == "Why.", link and link.options.src)
+
+  local first = notes[1].options.id
+  local run = tonumber(first:match("^footnote:(%d+):"))
+  notes = rendersNotes("A[^z]\n\n[^z]: Zed.\n")
+  check("two documents of one SILE run share no note id", notes[1].options.id ~= first, first)
+  notes = rendersNotes(string.format('A[^z]\n\n[^z]: Zed.\n\n::: box "[title]{id=footnote:%d:z}"\nText\n:::\n', run + 2))
+  check("a note id differs from the ids of the document",
+    notes[1].options.id == string.format("footnote:%d:z+", run + 2), notes[1].options.id)
+
+  local chain = { "Start[^1]\n" }
+  for i = 1, 10 do chain[#chain + 1] = string.format("[^%d]: Next[^%d][^%d]\n", i, i + 1, i + 1) end
+  chain[#chain + 1] = "[^11]: End.\n"
+  notes = rendersNotes(table.concat(chain, "\n"))
+  check("notes that refer to notes do not multiply", #notes == 11, #notes .. " notes")
+
+  local base = os.tmpname()
+  os.remove(base)
+  pl.dir.makepath(base)
+  local function write (filename, content)
+    local handle = assert(io.open(base .. "/" .. filename, "wb"))
+    handle:write(content)
+    handle:close()
+  end
+  write("child.crv", "Child[^n] outer[^p] {{ $s }}\n\n{$s}: snippet[^n]\n\n[^n]: Of the child.\n")
+  local source = "Root[^n]\n\n{{ child.crv }}\n\n{{ $s }}\n\n[^n]: Of the parent.\n\n[^p]: Outer.\n"
+  write("main.crv", source)
+  local json = bridge.convert(source, { source_path = base .. "/main.crv" })
+  notes, marks = notesIn(Renderer({}):render(decoder.decode(json)))
+  local texts, ids = {}, {}
+  for i, note in ipairs(notes) do texts[i], ids[i] = flatten(note), note.options.id end
+  check("an included file's references read its own notes first",
+    table.concat(texts, "|") == "Of the parent.|Of the child.|Outer.", table.concat(texts, "|"))
+  check("two notes with one label keep distinct ids", ids[1]:match("^footnote:%d+:n$") ~= nil and ids[2] == ids[1] .. "+", ids[2])
+  check("a snippet reads the notes of the file that defines it",
+    #marks == 2 and firstCommand(marks[1], "markdown:internal:link").options.src == "#" .. ids[2]
+      and firstCommand(marks[2], "markdown:internal:link").options.src == "#" .. ids[2], #marks .. " marks")
+  pl.dir.rmtree(base)
 end
 
 -- 16. Spans come from the counts the engine publishes on the origin cell. A
@@ -664,6 +756,81 @@ do
   check("a blocked marker stays a cell with its text", got == "a|b/< d|c e", got)
   got = rowsOf("| a | b |\n| ^ | c |\n")
   check("a rowspan keeps an empty cell below its origin", got == "a|b/|c", got)
+end
+
+-- 16a. Only `x` checks a task box (C2-A-061); every other mark is a state of its own.
+do
+  local bullets = {}
+  for _, node in ipairs(tables(render("- [!] a\n- [/] b\n- [-] c\n- [?] d\n- [ ] e\n- [x] f\n"))) do
+    if node.command == "item" then bullets[#bullets + 1] = node.options.bullet end
+  end
+  check("a task with another mark than x is not checked", table.concat(bullets) == "☐☐☐☐☐☑", table.concat(bullets))
+end
+
+-- 16b. The title and the bracket label of a container open its content (C2-H-154, C2-H-157).
+do
+  for source, expected in pairs({
+    ['::: box "Essential /title/" [Part /A/]\nBody\n:::\n'] = "Essential title|Part /A/|Body",
+    ['::: note "Keep" [Part B]\nBody\n:::\n'] = "Keep|Part B|Body",
+    ["::: toc [Part C]\n:::\n"] = "Part C",
+    ["::: box\nBody\n:::\n"] = "Body",
+  }) do
+    local texts = {}
+    for _, node in ipairs(tables(render(source))) do
+      if node.command == "markdown:internal:paragraph" then texts[#texts + 1] = flatten(node) end
+    end
+    local got = table.concat(texts, "|")
+    check("a container opens with its title and label: " .. expected, got == expected, got)
+  end
+end
+
+-- 16c. A reference or an include that resolved to nothing prints its source spelling.
+do
+  local restrict = require("carve.restrict")
+  local function restricted (source)
+    local tree = restrict.tree(decoder.decode((bridge.convert(source, {}))), { directory = "/", base = "/", roots = {} })
+    return Renderer({}):render(tree)
+  end
+  local source = 'See [bogus][xyz] ![lost][xyz] [huh][] [^bad]{#i} [q][zz]{#a .b :de k="c \\"d" e custom-style=lua}.'
+  for name, convert in pairs({ trusted = render, restricted = restricted }) do
+    local tree = convert(source .. "\n")
+    check("an unresolved reference keeps its source spelling, " .. name, flatten(tree) == source, flatten(tree))
+    check("an unresolved reference makes no link, " .. name, firstCommand(tree, "markdown:internal:link") == nil)
+  end
+  local marked = render("[a *b*][gone]\n")
+  check("an unresolved reference keeps the markup of its text",
+    flatten(firstCommand(marked, "strong") or {}) == "b" and flatten(marked) == "[a b][gone]", flatten(marked))
+  for _, include in ipairs({
+    "{{ missing.crv #part @shift:1 }}",
+    '{{ "a b.crv" @code @region:x @lines:"1,3" @bogus:3 }}',
+    '{{ x.csv @code @rows:2-4 @cols:"a b,c" }}',
+  }) do
+    local text = flatten(render(include .. "\n"))
+    check("an unexpanded include keeps its selectors and options: " .. include, text == include, text)
+  end
+end
+
+-- 16d. The caption of an expanded include stands on its child already (C2-N-073).
+do
+  local base = os.tmpname()
+  os.remove(base)
+  pl.dir.makepath(base)
+  local handle = assert(io.open(base .. "/code.txt", "wb"))
+  handle:write("x = 1\n")
+  handle:close()
+  local function captions (source)
+    local json = bridge.convert(source, { include_root = base })
+    local texts = {}
+    for _, node in ipairs(tables(Renderer({}):render(decoder.decode(json)))) do
+      if node.command == "caption" then texts[#texts + 1] = flatten(node) end
+    end
+    return table.concat(texts, "|")
+  end
+  local got = captions("{{ code.txt @code }}\n^ Listing #: A\n")
+  check("a captioned include has one caption", got == "Listing 1: A", got)
+  got = captions("::: figure\n{{ code.txt @code }}\n^ (a) A\n:::\n^ Figure #: B\n")
+  check("a captioned include in a figure group has one caption", got == "(a) A|Figure 1: B", got)
+  pl.dir.rmtree(base)
 end
 
 -- 17. A node type without a handler degrades to its content instead of aborting.
@@ -704,6 +871,73 @@ do
     "got " .. tostring(span and span.options.lang))
   local literal = flatten(render("{{ chapter.crv }}\n"))
   check("an include left unexpanded is its directive as text", literal == "{{ chapter.crv }}", literal)
+end
+
+-- 18a. A cross-reference shows what it points at: the text of a heading, or the
+-- label and number of a caption (C2-H-096).
+do
+  local function linkTexts (source)
+    local texts = {}
+    for _, node in ipairs(tables(render(source))) do
+      if node.command == "markdown:internal:link" then texts[#texts + 1] = node.options.src .. "=" .. flatten(node) end
+    end
+    return table.concat(texts, " ")
+  end
+  local got = linkTexts("See </#plan>.\n\n{#plan}\n= Our /big/ `Plan`[^1]\n\n[^1]: x\n")
+  check("a cross-reference shows the text of its heading", got == "#plan=Our big Plan", got)
+  got = linkTexts("</#g> </#b> </#t>\n\n{#g}\n::: figure\n![a](a.png)\n^ (a) A\n\n{#b}\n![b](b.png)\n^ (b) B\n:::\n"
+    .. "^ Figure #: G\n\n{#t}\n| a |\n^ Table #: T\n")
+  check("a cross-reference shows the number of its caption", got == "#g=Figure 1 #b=Figure 1b #t=Table 1", got)
+  got = linkTexts("{$s}: Blue\n\n</#plan>\n\n{#plan}\n= My {{ $s }} plan\n")
+  check("a cross-reference to a heading with a snippet shows the id", got == "#plan=plan", got)
+  got = linkTexts("{$s}: Blue\n\n</#plan>\n\n{#plan}\n= My plan^[I like {{ $s }}]\n")
+  check("a snippet in a note of the heading changes nothing", got == "#plan=My plan", got)
+  got = linkTexts("</#hidden>\n\n[^unused]: Note.\n\n  {#hidden}\n  = Hidden\n")
+  check("a cross-reference to a heading that is not typeset is no link", got == "", got)
+  got = linkTexts("{#x}\n[y](/u)\n\n</#x>\n")
+  check("a cross-reference to a paragraph stays unresolved", got == "/u=y", got)
+end
+
+-- 18b. An authored id lands once, on a command that reads it.
+do
+  local function count (tree, id)
+    local commands = {}
+    for _, node in ipairs(tables(tree)) do
+      if node.options and node.options.id == id then commands[#commands + 1] = node.command end
+    end
+    return table.concat(commands, " ")
+  end
+  local tree = render("{#a .c}\n- First\n\n{#b}\n3. Third\n\n<hi@example.com>{#mail}\n\n- Plain\n")
+  check("a bullet list keeps its id", count(tree, "a") == "markdown:internal:div", count(tree, "a"))
+  check("an ordered list keeps its id", count(tree, "b") == "markdown:internal:div", count(tree, "b"))
+  check("an autolink keeps its id", count(tree, "mail") == "markdown:internal:link", count(tree, "mail"))
+  check("a list without attributes gets no wrapper", tree[#tree].command == "itemize", tree[#tree].command)
+  tree = render("{$p}: [abc]{#v .k} /[d]{#w}/\n\nTwice {{ $p }} {{ $p }}.\n")
+  local span = firstCommand(tree, "markdown:internal:span")
+  check("a snippet copy drops ids and keeps classes", count(tree, "v") == "" and count(tree, "w") == ""
+    and flatten(tree) == "Twice abc d abc d." and span.options.class == "k", flatten(tree))
+end
+
+-- 18c. The text that snippets and cross-references add has a limit (C2-N-094, C2-H-201).
+do
+  local source = "{$p}: " .. string.rep("Z", 20000) .. "\n\n" .. string.rep("{{ $p }}\n\n", 60)
+  local text = flatten(render(source))
+  local _, literal = text:gsub("{{ %$p }}", "")
+  check("snippet copies stop at the derived text budget", #text:gsub("[^Z]", "") == 49 * 20000 and literal == 11,
+    #text:gsub("[^Z]", "") / 20000 .. " copies, " .. literal .. " literal")
+  text = flatten(render("{#h}\n= " .. string.rep("Z", 20000) .. "\n\n" .. string.rep("</#h>\n\n", 60)))
+  check("cross-reference texts stop at the derived text budget", #text:gsub("[^Z]", "") == 51 * 20000
+    and #text:gsub("[^h]", "") == 10, #text:gsub("[^Z]", "") / 20000 .. " copies")
+end
+
+-- 18d. A run of text and soft breaks is one string.
+do
+  local tree = render(string.rep("abc\n", 200) .. "*d*\n")
+  local strings = 0
+  for _, node in ipairs(tables(tree)) do
+    for i = 1, #node do if type(node[i]) == "string" then strings = strings + 1 end end
+  end
+  check("adjacent text is joined", strings == 2 and flatten(tree) == string.rep("abc ", 200) .. "d", strings .. " strings")
 end
 
 -- 19. A thematic break with the class page-break is a page break (carve#6793).
