@@ -151,7 +151,9 @@ else
     echo "FAIL: could not verify the pinned revision $resilient_sha: the GitHub API request for rockspecs/ failed."
     status=1
   elif ! rockspecs=$(printf '%s' "$listing" | python3 -c 'import json,sys
-print("\n".join(e["name"] for e in json.load(sys.stdin)))' 2>/dev/null); then
+files = json.load(sys.stdin)
+if not isinstance(files, list): sys.exit(1)
+print("\n".join(e["name"] for e in files))' 2>/dev/null); then
     echo "FAIL: could not verify the pinned revision $resilient_sha: the GitHub API gave no file list for rockspecs/."
     status=1
   elif ! printf '%s\n' "$rockspecs" | grep -qx "resilient.sile-$built-1.rockspec"; then

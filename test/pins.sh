@@ -24,6 +24,7 @@ expect () { # name, exit status, text of the output, curl body
 expect "a failed request" 1 "the GitHub API request for rockspecs/ failed" 'exit 6'
 expect "an answer that is not JSON" 1 "the GitHub API gave no file list for rockspecs/" 'echo "<html>"'
 expect "an error document" 1 "the GitHub API gave no file list for rockspecs/" "echo '{\"message\": \"x\"}'"
+expect "an empty object" 1 "the GitHub API gave no file list for rockspecs/" "echo '{}'"
 expect "a missing rockspec" 1 "is not in rockspecs/ at the pinned revision" "echo '[]'"
 expect "an existing rockspec" 0 "exists at the pinned revision" "echo '[{\"name\": \"$rockspec\"}]'"
 

@@ -117,14 +117,15 @@ including that the installed engine emits `figure_group` at all - and
 additionally typesets `examples/smoke.crv` and `examples/composite-figure.crv`
 when SILE is available.
 
-`test/pins.sh` checks the pin script's messages with a stand-in for `curl`.
-
-For a reproducible end-to-end run of all of them using SILE's official container
+For a reproducible end-to-end run of these using SILE's official container
 image:
 
 ```sh
 ./test/container.sh
 ```
+
+`test/pins.sh` checks the pin script's messages with a stand-in for `curl`. It
+runs on the host and needs `python3`.
 
 ### Engine pin
 
