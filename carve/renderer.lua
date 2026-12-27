@@ -68,7 +68,10 @@ local SNIPPET_DEPTH, SNIPPET_NODES = 16, 100000
 
 function Renderer:_init (options)
   self.shiftHeadings = SU.cast("integer", options.shift_headings or 0)
-  self.footnotes = {}
+  self.scopes = {}
+  self.notes = {}
+  self.noteIds = {}
+  self.noteCount = 0
   self.snippets = {}
   self.snippetStack = {}
   self.snippetNodes = 0
@@ -84,25 +87,56 @@ local HOLDS_NO_INCLUDE = {
 
 -- C2-N-090: the first definition of a name wins, in document order, those of
 -- an expanded include too, wherever the include stands (`- {{ a.crv }}`).
-function Renderer:collectSnippets (nodes)
+function Renderer:collectSnippets (nodes, scope)
   for _, node in ipairs(nodes or {}) do
     if node.type == "snippet_definition" then
-      if self.snippets[node.name] == nil then self.snippets[node.name] = node end
+      if self.snippets[node.name] == nil then
+        self.snippets[node.name] = node
+        self.scopes[node] = scope
+      end
     elseif not HOLDS_NO_INCLUDE[node.type] then
-      self:collectSnippets(node.children)
+      local inner = node.type == "include" and node.children and self:fileScope(node, scope) or scope
+      self:collectSnippets(node.children, inner)
     end
   end
+end
+
+--- The scope of the document or of an expanded include: the footnotes that file
+-- defines, the first of a repeated label, and the scope of the including file.
+function Renderer:fileScope (file, outer)
+  local scope = self.scopes[file]
+  if scope then return scope end
+  scope = { outer = outer, footnotes = {} }
+  self.scopes[file] = scope
+  for _, node in ipairs(file.children or {}) do
+    if node.type == "footnote" then
+      self.scopes[node] = scope
+      if scope.footnotes[node.key] == nil then scope.footnotes[node.key] = node end
+    end
+  end
+  return scope
+end
+
+function Renderer:childrenInScope (node, scope)
+  local outer = self.scope
+  self.scope = scope or outer
+  local content = self:children(node)
+  self.scope = outer
+  return content
 end
 
 function Renderer:render (document)
   if type(document) ~= "table" or document.type ~= "document" then
     SU.error("Carve parser output is not a Carve document tree")
   end
-  for _, node in ipairs(document.children or {}) do
-    if node.type == "footnote" and self.footnotes[node.key] == nil then self.footnotes[node.key] = node end
+  local scope = self:fileScope(document)
+  self:collectSnippets(document.children, scope)
+  local tree = self:childrenInScope(document, scope)
+  -- A note with a second reference needs an id for that reference to link to.
+  for _, note in pairs(self.notes) do
+    if note.repeated then note.command[1] = createCommand("markdown:internal:div", { id = note.anchor }, note.command[1]) end
   end
-  self:collectSnippets(document.children)
-  return self:children(document)
+  return tree
 end
 
 function Renderer:children (node, field)
@@ -389,18 +423,46 @@ function Renderer:math (node)
   return createCommand("markdown:internal:math", { mode = node.display and "display" or "text" }, { node.value }, pos(node))
 end
 
+--- The definition a label names: in the file of the reference, then outward (C2-N-055).
+function Renderer:footnoteDefinition (label)
+  local scope = self.scope
+  while scope do
+    if scope.footnotes[label] then return scope.footnotes[label] end
+    scope = scope.outer
+  end
+  return nil
+end
+
+-- The first reference typesets the note; each later one repeats its number as
+-- a link (C2-H-087), also a reference inside the note itself.
 function Renderer:footnote_ref (node)
   local label = node.key
-  local note = label and self.footnotes[label] or nil
+  local definition = self:footnoteDefinition(label)
   -- An undefined reference keeps its source spelling, as the HTML writer does.
-  if not note then
+  if not definition then
     SU.warn("Carve footnote '" .. tostring(label) .. "' has no definition")
     return "[^" .. tostring(label) .. "]"
   end
-  return createCommand("markdown:internal:footnote", { id = label }, self:children(note), pos(node))
+  local note = self.notes[definition]
+  if note then
+    note.repeated = true
+    local link = createCommand("markdown:internal:link", { src = "#" .. note.anchor }, { tostring(note.number) }, pos(node))
+    return createCommand("textsuperscript", {}, link, pos(node))
+  end
+  self.noteCount = self.noteCount + 1
+  note = { number = self.noteCount, anchor = "carve:footnote:" .. self.noteCount }
+  self.notes[definition] = note
+  -- Two files may use the same label for two notes.
+  local id = label
+  while self.noteIds[id] do id = id .. "-" .. note.number end
+  self.noteIds[id] = true
+  local content = self:childrenInScope(definition, self.scopes[definition])
+  note.command = createCommand("markdown:internal:footnote", { id = id }, content, pos(node))
+  return note.command
 end
 
 function Renderer:inline_footnote (node)
+  self.noteCount = self.noteCount + 1
   return createCommand("markdown:internal:footnote", {}, self:children(node), pos(node))
 end
 
@@ -412,7 +474,7 @@ function Renderer:section (node) return self:children(node) end
 -- An expanded include stands for its blocks; an unexpanded one is the
 -- directive as text, as the HTML writer renders it (C2-N-070).
 function Renderer:include (node)
-  if node.children then return self:children(node) end
+  if node.children then return self:childrenInScope(node, self:fileScope(node, self.scope)) end
   return createCommand("markdown:internal:paragraph", {}, "{{ " .. node.path .. " }}", pos(node))
 end
 function Renderer:definition_term (node) return createCommand("term", attrs(node), self:children(node), pos(node)) end
@@ -525,7 +587,7 @@ function Renderer:snippet_use (node)
   if expand then
     self.snippetNodes = self.snippetNodes + cost
     table.insert(self.snippetStack, definition)
-    content = self:children(definition)
+    content = self:childrenInScope(definition, self.scopes[definition])
     table.remove(self.snippetStack)
     options = attrs(definition)
   else

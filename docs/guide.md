@@ -178,6 +178,16 @@ The renderer can only map what the engine emits, so what a construct becomes on
 the page is still decided one layer down. A construct the published Carve engine
 does not produce as its own node cannot be recovered here.
 
+### Footnotes
+
+A note is typeset once, at its first reference. Every later reference to it is
+a superscript link that repeats the note's number, counted from the start of
+the document. A class that restarts its footnote numbers, at each chapter for
+example, shows another number at the note itself.
+
+A reference in an included file reads that file's own definitions first, then
+those of the file that includes it.
+
 ### Composite figures render as one numbered unit
 
 A bare `::: figure` container is one figure of ordered panels under a single

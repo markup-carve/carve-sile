@@ -638,6 +638,65 @@ do
   check("a continuation row joins its cell with one space", text:find("1 x", 1, true) ~= nil, text)
 end
 
+-- 15a. A note is typeset once, at its first reference (C2-H-087), and an
+-- included file reads its own definitions before those outside it (C2-N-055).
+do
+  local function notesIn (tree)
+    local notes, marks = {}, {}
+    for _, node in ipairs(tables(tree)) do
+      if node.command == "markdown:internal:footnote" then notes[#notes + 1] = node end
+      if node.command == "textsuperscript" then marks[#marks + 1] = node end
+    end
+    return notes, marks
+  end
+  local function rendersNotes (source)
+    local ok, tree = pcall(render, source)
+    if not ok then return {}, {}, tostring(tree):sub(1, 200) end
+    return notesIn(tree)
+  end
+
+  local notes, marks, err = rendersNotes("A[^a]\n\n[^a]: B[^a]\n")
+  check("a note that refers to itself is one note", #notes == 1 and #marks == 1, err or #notes .. " notes")
+
+  notes, marks = rendersNotes("A[^z] B^[in] C[^y] D[^y]\n\n[^z]: Zed.\n\n[^y]: Why.\n")
+  check("a repeated reference typesets no second note", #notes == 3 and #marks == 1, #notes .. " notes")
+  local link = marks[1] and firstCommand(marks[1], "markdown:internal:link")
+  check("a repeated reference shows the number of its note", link ~= nil and flatten(link) == "3", link and flatten(link))
+  local target = link and notes[3] and firstCommand(notes[3], "markdown:internal:div")
+  check("a repeated reference links to its note", target ~= nil and link.options.src == "#" .. target.options.id
+    and flatten(target) == "Why.", link and link.options.src)
+  check("a note with one reference gets no link target", notes[1] ~= nil
+    and firstCommand(notes[1], "markdown:internal:div") == nil)
+
+  local chain = { "Start[^1]\n" }
+  for i = 1, 10 do chain[#chain + 1] = string.format("[^%d]: Next[^%d][^%d]\n", i, i + 1, i + 1) end
+  chain[#chain + 1] = "[^11]: End.\n"
+  notes = rendersNotes(table.concat(chain, "\n"))
+  check("notes that refer to notes do not multiply", #notes == 11, #notes .. " notes")
+
+  local base = os.tmpname()
+  os.remove(base)
+  pl.dir.makepath(base)
+  local function write (filename, content)
+    local handle = assert(io.open(base .. "/" .. filename, "wb"))
+    handle:write(content)
+    handle:close()
+  end
+  write("child.crv", "Child[^n] outer[^p] {{ $s }}\n\n{$s}: snippet[^n]\n\n[^n]: Of the child.\n")
+  local source = "Root[^n]\n\n{{ child.crv }}\n\n{{ $s }}\n\n[^n]: Of the parent.\n\n[^p]: Outer.\n"
+  write("main.crv", source)
+  local json = bridge.convert(source, { source_path = base .. "/main.crv" })
+  notes, marks = notesIn(Renderer({}):render(decoder.decode(json)))
+  local texts, ids = {}, {}
+  for i, note in ipairs(notes) do texts[i], ids[i] = flatten(note), note.options.id end
+  check("an included file's references read its own notes first",
+    table.concat(texts, "|") == "Of the parent.|Of the child.|Outer.", table.concat(texts, "|"))
+  check("two notes with one label keep distinct ids", ids[1] == "n" and ids[2] ~= "n" and ids[2] ~= nil, ids[2])
+  check("a snippet reads the notes of the file that defines it",
+    #marks == 2 and flatten(marks[1]) == "2" and flatten(marks[2]) == "2", #marks .. " marks")
+  pl.dir.rmtree(base)
+end
+
 -- 16. Spans come from the counts the engine publishes on the origin cell. A
 -- resolved `<` is no cell of its own, a blocked one stays a cell, and ptable
 -- has no row spanning, so a position covered from above stays an empty cell.
