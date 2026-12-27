@@ -893,6 +893,16 @@ do
     and #text:gsub("[^h]", "") == 10, #text:gsub("[^Z]", "") / 20000 .. " copies")
 end
 
+-- 18d. A run of text and soft breaks is one string.
+do
+  local tree = render(string.rep("abc\n", 200) .. "*d*\n")
+  local strings = 0
+  for _, node in ipairs(tables(tree)) do
+    for i = 1, #node do if type(node[i]) == "string" then strings = strings + 1 end end
+  end
+  check("adjacent text is joined", strings == 2 and flatten(tree) == string.rep("abc ", 200) .. "d", strings .. " strings")
+end
+
 -- 19. A thematic break with the class page-break is a page break (carve#6793).
 do
   local broken = render("One\n\n{.page-break}\n***\n\nTwo\n")

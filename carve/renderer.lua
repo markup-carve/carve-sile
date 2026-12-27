@@ -181,17 +181,18 @@ function Renderer:render (document)
 end
 
 function Renderer:children (node, field)
-  local output = {}
+  -- Adjacent strings are joined once, when the run ends.
+  local output, run = {}, {}
   for _, child in ipairs(node[field or "children"] or {}) do
     local rendered = self:node(child)
-    if rendered ~= nil then
-      if type(rendered) == "string" and type(output[#output]) == "string" then
-        output[#output] = output[#output] .. rendered
-      else
-        output[#output + 1] = rendered
-      end
+    if type(rendered) == "string" then
+      run[#run + 1] = rendered
+    elseif rendered ~= nil then
+      if #run > 0 then output[#output + 1], run = table.concat(run), {} end
+      output[#output + 1] = rendered
     end
   end
+  if #run > 0 then output[#output + 1] = table.concat(run) end
   if #output == 1 then return output[1] end
   return output
 end
