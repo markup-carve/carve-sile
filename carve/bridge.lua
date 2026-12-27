@@ -1,4 +1,4 @@
---- Parse Carve source into the Carve 0.2 tree (AST contract 2.0) as JSON.
+--- Parse Carve source into the Carve 0.2 tree (AST contract 3.0) as JSON.
 
 local bridge = {}
 
@@ -12,9 +12,10 @@ local function writeFile (filename, content)
     return nil, err
   end
   local ok, writeErr = handle:write(content)
-  handle:close()
-  if not ok then
-    return nil, writeErr
+  -- A full disk can show only when the buffered text is flushed.
+  local closed, closeErr = handle:close()
+  if not ok or not closed then
+    return nil, writeErr or closeErr
   end
   return true
 end
@@ -114,19 +115,24 @@ function bridge.convert (source, options)
   local fromFile = sourcePath ~= nil and options.includes ~= false
 
   local flags = ""
-  local reportName
+  local reportName, stdinName
+  local function removeTemporaryFiles ()
+    if stdinName then os.remove(stdinName) end
+    if reportName then os.remove(reportName) end
+  end
   if includesOn then
     flags = " --includes"
     if root ~= nil then flags = flags .. " --include-root " .. shellQuote(root) end
     reportName = os.tmpname()
   end
-  local input, stdinName
+  local input
   if fromFile then
     input = " " .. shellQuote(sourcePath)
   else
     stdinName = os.tmpname()
     local ok, err = writeFile(stdinName, source)
     if not ok then
+      removeTemporaryFiles()
       return nil, "cannot create temporary Carve input: " .. tostring(err)
     end
     input = " < " .. shellQuote(stdinName)
@@ -145,14 +151,13 @@ function bridge.convert (source, options)
       if line:find(" include%-") then warnings = warnings .. line .. "\n" end
     end
   end
-  if stdinName then os.remove(stdinName) end
 
   local dependencies, reportError = {}, nil
   local base = root or (sourcePath and pl.path.dirname(pl.path.abspath(sourcePath)))
-  if reportName then
-    if success and base then dependencies, reportError = readDependencies(reportName, pl.path.abspath(base)) end
-    os.remove(reportName)
+  if reportName and success and base then
+    dependencies, reportError = readDependencies(reportName, pl.path.abspath(base))
   end
+  removeTemporaryFiles()
   warnings = relativeToRoot(warnings, base)
   if reportError then
     warnings = warnings .. reportError .. "\n"
