@@ -136,7 +136,8 @@ Renovate tracks this version. To check the pin, run:
 ./scripts/check-engine-pin.sh
 ```
 
-Every push and pull request runs `local` mode to validate the version.
+Every pull request and every push to `main` runs `local` mode to validate the
+version.
 The daily `.github/workflows/pin-drift.yml` workflow runs `drift` mode to
 compare it with npm’s `latest` tag. A mismatch exits 3 and files or updates
 one tracking issue while keeping the run green. Other failures turn the run
@@ -160,10 +161,10 @@ release is what upstream treats as consumable, and a commit landing on the
 default branch past that tag is not staleness. `default-branch` means the
 revision has to be the tip of the default branch; no source uses it today.
 
-The modes split the same way: `local` (every push and pull request) checks that
-every cloned source has a valid row and that the built resilient.sile rockspec
-meets the floor at the pinned revision; `drift` (the daily `pin-drift.yml` run)
-compares each pin with its upstream target.
+The modes split the same way: `local` (every pull request and push to
+`main`) checks that every cloned source has a valid row and that the built
+resilient.sile rockspec meets the floor at the pinned revision; `drift` (the
+daily `pin-drift.yml` run) compares each pin with its upstream target.
 
 The pinned revisions are read from the `Dockerfile` and the targets from the
 GitHub API, so the two compared values never share a source. A repository the
