@@ -525,6 +525,62 @@ do
   end
 end
 
+-- 13a. A failed write of the temporary input stops the conversion and leaves no file.
+do
+  local realOpen, realTmpname = io.open, os.tmpname
+  local function replace (library, name, value) library[name] = value end
+  for _, failure in ipairs({ "write", "close" }) do
+    local names = {}
+    replace(os, "tmpname", function ()
+      names[#names + 1] = realTmpname()
+      return names[#names]
+    end)
+    replace(io, "open", function ()
+      return {
+        write = function (self) if failure == "write" then return nil, "disk full" end return self end,
+        close = function () if failure == "close" then return nil, "disk full" end return true end,
+      }
+    end)
+    local ok, json, err = pcall(bridge.convert, "{{ a }}", { include_root = "/book" })
+    replace(io, "open", realOpen)
+    replace(os, "tmpname", realTmpname)
+    check("a failed " .. failure .. " of the input stops the conversion",
+      ok and json == nil and err == "cannot create temporary Carve input: disk full", tostring(err or json))
+    local left = 0
+    for _, name in ipairs(names) do if os.remove(name) then left = left + 1 end end
+    check("a failed " .. failure .. " of the input leaves no temporary file", #names == 2 and left == 0, left .. " left")
+  end
+end
+
+-- 13b. An include report with an entry of the wrong type is a warning, and no file stays.
+do
+  local realTmpname, names = os.tmpname, {}
+  local converter = realTmpname()
+  local handle = assert(io.open(converter, "wb"))
+  handle:write([[#!/bin/sh
+for argument; do
+  if [ "$previous" = --report-includes ]; then printf '{"files":[false]}' > "$argument"; fi
+  previous=$argument
+done
+echo '{}'
+]])
+  handle:close()
+  os.execute("chmod +x " .. converter)
+  local function replace (value) os["tmpname"] = value end
+  replace(function ()
+    names[#names + 1] = realTmpname()
+    return names[#names]
+  end)
+  local ok, json, _, warnings = pcall(bridge.convert, "{{ a }}", { converter = converter, include_root = "/book" })
+  replace(realTmpname)
+  check("an include report with a wrong entry is a warning", ok and json ~= nil
+    and tostring(warnings):find("invalid include dependency report", 1, true) ~= nil, tostring(json))
+  local left = 0
+  for _, name in ipairs(names) do if os.remove(name) then left = left + 1 end end
+  check("an include report with a wrong entry leaves no temporary file", #names >= 2 and left == 0, left .. " left")
+  os.remove(converter)
+end
+
 -- 14. Includes. Each target below WOULD resolve if the guard under test were
 -- missing, so a directive left standing is evidence rather than a default.
 do
