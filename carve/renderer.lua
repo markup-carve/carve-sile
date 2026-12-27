@@ -1,5 +1,6 @@
 --- Convert the Carve 0.2 tree (AST contract 3.0) directly to SILE commands.
 
+local luautf8 = require("lua-utf8")
 local createCommand, createStructuredCommand = SU.ast.createCommand, SU.ast.createStructuredCommand
 
 local Renderer = pl.class()
@@ -468,6 +469,15 @@ function Renderer:code (node) return createCommand("code", attrs(node), resolveN
 function Renderer:literal_inline (node) return createCommand("code", attrs(node), resolveNbsp(node.value), pos(node)) end
 
 -- A reference that resolved to nothing keeps its source spelling (C2-I-085).
+--- The children of a node inside a link, or of a note, which stands outside any link.
+function Renderer:childrenWithin (node, inLink, scope)
+  local outer = self.inLink
+  self.inLink = inLink
+  local content = self:childrenInScope(node, scope or self.scope)
+  self.inLink = outer
+  return content
+end
+
 function Renderer:link (node)
   if node.key and not node.href then
     local content = { "[" }
@@ -478,7 +488,7 @@ function Renderer:link (node)
   local options = attrs(node)
   options.src = node.href
   if node.tooltip then options.title = node.tooltip end
-  return createCommand("markdown:internal:link", options, self:children(node), pos(node))
+  return createCommand("markdown:internal:link", options, self:childrenWithin(node, true), pos(node))
 end
 
 function Renderer:autolink (node)
@@ -546,25 +556,34 @@ local function panelLetter (index)
   return letters
 end
 
+--- An id in the form that references are compared in (NFC).
+local function normalized (id)
+  return id:find("[\128-\255]") and luautf8.normalize_nfc(id) or id
+end
+
 --- Collect what a cross-reference to each heading and numbered caption shows
 -- (C2-H-096). `notes` gets the footnotes, which come after the text.
 local function collectTargets (nodes, headings, captions, notes, inNote)
-  local function add (targets, id, label, number, panel)
-    if id and targets[id] == nil then targets[id] = { label = label, number = number, panel = panel, inNote = inNote } end
+  local function add (targets, id, shown, panel)
+    if not id then return end
+    local key = normalized(id)
+    if targets[key] == nil then targets[key] = { id = id, shown = shown, panel = panel, inNote = inNote } end
   end
   for _, node in ipairs(nodes or {}) do
     local id = node.attrs and node.attrs.id
     local label, number
     if node.caption then label, number = captionLabel(node.caption) end
     if node.type == "heading" then
-      add(headings, id or node.generatedId, node.children)
+      add(headings, id or node.generatedId, { label = node.children })
     elseif label then
-      add(captions, id, label, number)
+      -- The panels of a figure share the label of its caption.
+      local shown = { label = label, number = number }
+      add(captions, id, shown)
       local panels = 0
       for _, child in ipairs(node.type == "figure_group" and node.children or {}) do
         if child.type == "table" or (child.caption and child.type ~= "figure_group") then
           panels = panels + 1
-          add(captions, child.attrs and child.attrs.id, label, number, panels)
+          add(captions, child.attrs and child.attrs.id, shown, panels)
         end
       end
     end
@@ -584,28 +603,30 @@ function Renderer:target (id)
     collectTargets(self.document and self.document.children, self.headings, self.captions, notes, false)
     for _, note in ipairs(notes) do collectTargets(note.children, self.headings, self.captions, {}, true) end
   end
-  return self.headings[id] or self.captions[id]
+  local key = normalized(id)
+  return self.headings[key] or self.captions[key]
 end
 
 function Renderer:targetText (id)
   local target = self:target(id)
   if not target then return nil end
-  if not target.text then
+  local shown = target.shown
+  if not shown.text then
     -- The target may use the very snippet that holds the reference.
     local stack = self.snippetStack
     self.snippetStack = {}
-    target.text = self:plainText(target.label, target.number ~= nil)
+    shown.text = self:plainText(shown.label, shown.number ~= nil)
     self.snippetStack = stack
-    if target.number then
-      local label = target.text:gsub("%s+$", "")
-      target.text = (label == "" and "" or label .. " ") .. target.number
+    if shown.number then
+      local label = shown.text:gsub("%s+$", "")
+      shown.text = (label == "" and "" or label .. " ") .. shown.number
     end
   end
   local letter = target.panel and panelLetter(target.panel) or ""
-  local bytes = #target.text + #letter
+  local bytes = #shown.text + #letter
   if bytes > self.referenceBudget then return nil end
   self.referenceBudget = self.referenceBudget - bytes
-  return target.text .. letter
+  return shown.text .. letter
 end
 
 -- A cross-reference (`</#id>`); without `href` the name resolved to nothing,
@@ -617,12 +638,15 @@ function Renderer:xref (node)
   local href = node.href
   if not href and #self.snippetStack > 0 then
     local target = self:target(node.key)
-    href = target and not target.inNote and "#" .. node.key
+    href = target and not target.inNote and "#" .. target.id
   end
   if not href then return "</#" .. node.key .. ">" end
+  local text = self:targetText(href:sub(2)) or node.key
+  -- The text of a link holds no link of its own, as in the HTML.
+  if self.inLink then return text end
   local options = attrs(node)
   options.src = href
-  return createCommand("markdown:internal:link", options, { self:targetText(href:sub(2)) or node.key }, pos(node))
+  return createCommand("markdown:internal:link", options, { text }, pos(node))
 end
 
 function Renderer:image (node)
@@ -673,12 +697,12 @@ function Renderer:footnote_ref (node)
   while self.noteIds[id] do id = id .. "+" end
   self.noteIds[id] = true
   self.notes[definition] = id
-  local content = self:childrenInScope(definition, self.scopes[definition])
+  local content = self:childrenWithin(definition, false, self.scopes[definition])
   return createCommand("markdown:internal:footnote", { id = id }, content, pos(node))
 end
 
 function Renderer:inline_footnote (node)
-  return createCommand("markdown:internal:footnote", {}, self:children(node), pos(node))
+  return createCommand("markdown:internal:footnote", {}, self:childrenWithin(node, false), pos(node))
 end
 
 function Renderer:footnote (_) return nil end

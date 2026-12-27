@@ -964,6 +964,13 @@ do
     got:find("Blue My plan Table 1 </#gone> </#deep>", 1, true) ~= nil, got)
   got = linkTexts("{$s}: Blue </#plan>\n\n{{ $s }}\n\n{#plan}\n= My {{ $s }} plan\n")
   check("a snippet may refer to a heading that uses it", got == "#plan=My Blue  plan #plan=My Blue  plan", got)
+  got = linkTexts("{$s}: </#plan>\n\n[a {{ $s }} b </#plan>^[note </#plan>]](x.crv)\n\n{#plan}\n= Plan\n")
+  check("a cross-reference in a link shows its text only", got == "x.crv=a Plan b Plannote Plan #plan=Plan", got)
+  got = linkTexts("{$s}: </#cafe\204\129>\n\n{{ $s }}\n\n= caf\195\169\n")
+  check("a cross-reference inside a snippet compares names in NFC", got == "#caf\195\169=caf\195\169", got)
+  got = linkTexts("{$s}: Plan\n\n{$r}: </#a> </#b>\n\n{{ $r }}\n\n::: figure\n{#a}\n![a](a.png)\n^ (a) A\n\n{#b}\n![b](b.png)\n^ (b) B\n:::\n"
+    .. "^ {{ $s }} #: G\n")
+  check("the panels of a figure share the label of its caption", got == "#a=Plan 1a #b=Plan 1b", got)
   got = linkTexts("{$s}: Blue\n\n</#plan>\n\n{#plan}\n= My plan^[I like {{ $s }}]\n")
   check("a snippet in a note of the heading changes nothing", got == "#plan=My plan", got)
   got = linkTexts("</#hidden>\n\n[^unused]: Note.\n\n  {#hidden}\n  = Hidden\n")
