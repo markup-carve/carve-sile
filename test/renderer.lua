@@ -692,6 +692,14 @@ do
   check("a repeated reference takes its number from the label of its note", link ~= nil and flatten(link) == ""
     and link.options.src == "#" .. notes[3].options.id and flatten(notes[3]) == "Why.", link and link.options.src)
 
+  local first = notes[1].options.id
+  local run = tonumber(first:match("^footnote:(%d+):"))
+  notes = rendersNotes("A[^z]\n\n[^z]: Zed.\n")
+  check("two documents of one SILE run share no note id", notes[1].options.id ~= first, first)
+  notes = rendersNotes(string.format('A[^z]\n\n[^z]: Zed.\n\n{id="footnote:%d:z"}\nText\n', run + 2))
+  check("a note id differs from the ids of the document",
+    notes[1].options.id == string.format("footnote:%d:z+", run + 2), notes[1].options.id)
+
   local chain = { "Start[^1]\n" }
   for i = 1, 10 do chain[#chain + 1] = string.format("[^%d]: Next[^%d][^%d]\n", i, i + 1, i + 1) end
   chain[#chain + 1] = "[^11]: End.\n"
@@ -715,10 +723,10 @@ do
   for i, note in ipairs(notes) do texts[i], ids[i] = flatten(note), note.options.id end
   check("an included file's references read its own notes first",
     table.concat(texts, "|") == "Of the parent.|Of the child.|Outer.", table.concat(texts, "|"))
-  check("two notes with one label keep distinct ids", ids[1] == "footnote:n" and ids[2] == "footnote:n+", ids[2])
+  check("two notes with one label keep distinct ids", ids[1]:match("^footnote:%d+:n$") ~= nil and ids[2] == ids[1] .. "+", ids[2])
   check("a snippet reads the notes of the file that defines it",
-    #marks == 2 and firstCommand(marks[1], "markdown:internal:link").options.src == "#footnote:n+"
-      and firstCommand(marks[2], "markdown:internal:link").options.src == "#footnote:n+", #marks .. " marks")
+    #marks == 2 and firstCommand(marks[1], "markdown:internal:link").options.src == "#" .. ids[2]
+      and firstCommand(marks[2], "markdown:internal:link").options.src == "#" .. ids[2], #marks .. " marks")
   pl.dir.rmtree(base)
 end
 
@@ -882,6 +890,8 @@ do
   check("a cross-reference shows the number of its caption", got == "#g=Figure 1 #b=Figure 1b #t=Table 1", got)
   got = linkTexts("{$s}: Blue\n\n</#plan>\n\n{#plan}\n= My {{ $s }} plan\n")
   check("a cross-reference to a heading with a snippet shows the id", got == "#plan=plan", got)
+  got = linkTexts("{$s}: Blue\n\n</#plan>\n\n{#plan}\n= My plan^[I like {{ $s }}]\n")
+  check("a snippet in a note of the heading changes nothing", got == "#plan=My plan", got)
   got = linkTexts("</#hidden>\n\n[^unused]: Note.\n\n  {#hidden}\n  = Hidden\n")
   check("a cross-reference to a heading that is not typeset is no link", got == "", got)
   got = linkTexts("{#x}\n[y](/u)\n\n</#x>\n")

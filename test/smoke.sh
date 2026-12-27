@@ -40,7 +40,12 @@ if grep -Eq 'not yet been resolved|unresolved label|please rerun' notes.log; the
   cat notes.log
   exit 1
 fi
-echo "PASS: repeated footnote references resolve in the second run"
+number=$(sile -e 'print("number=" .. tostring(dofile("notes.ref")["footnote:1:b"].number)); os.exit(0)' 2>&1 || true)
+case $number in
+  *number=1*) ;;
+  *) echo "FAIL: the repeated reference shows another number than its note: $number"; cat notes.ref; exit 1 ;;
+esac
+echo "PASS: a repeated footnote reference shows the number of its note"
 # SILE prints one [n] per shipped page.
 sile -o "$work_dir/page-break.pdf" -u inputters.carve "$repo_dir/examples/page-break.crv" > page-break.log 2>&1 \
   || { cat page-break.log; exit 1; }

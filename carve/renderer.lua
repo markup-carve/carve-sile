@@ -97,11 +97,14 @@ local SNIPPET_DEPTH, SNIPPET_NODES = 16, 100000
 -- get as much again: the tree does not tell what the engine left them.
 local DERIVED_TEXT_BYTES, DERIVED_TEXT_FACTOR = 1000000, 8
 
+-- How many documents this SILE run rendered. SILE keeps one list of labels for
+-- a master document and all the files it includes.
+local documentCount = 0
+
 function Renderer:_init (options)
   self.shiftHeadings = SU.cast("integer", options.shift_headings or 0)
   self.scopes = {}
   self.notes = {}
-  self.noteIds = {}
   self.snippets = {}
   self.snippetStack = {}
   self.snippetNodes = 0
@@ -163,6 +166,8 @@ function Renderer:render (document)
     SU.error("Carve parser output is not a Carve document tree")
   end
   self.document = document
+  documentCount = documentCount + 1
+  self.notePrefix = "footnote:" .. documentCount .. ":"
   self.textBudget = math.max(DERIVED_TEXT_BYTES, DERIVED_TEXT_FACTOR * (document.srcByteLength or 0))
   self.referenceBudget = self.textBudget
   local scope = self:fileScope(document)
@@ -509,10 +514,10 @@ local function plainText (nodes, symbols)
   return resolveNbsp(table.concat(out))
 end
 
---- Whether the text needs a snippet copy, which only the renderer makes.
+--- Whether the plain text needs a snippet copy, which only the renderer makes.
 local function usesSnippet (nodes)
   for _, node in ipairs(nodes or {}) do
-    if node.type == "snippet_use" or usesSnippet(node.children) then return true end
+    if node.type == "snippet_use" or (not SILENT[node.type] and usesSnippet(node.children)) then return true end
   end
   return false
 end
@@ -606,6 +611,17 @@ function Renderer:math (node)
   return createCommand("markdown:internal:math", { mode = node.display and "display" or "text" }, { node.value }, pos(node))
 end
 
+--- Add every id the document gives to a block or an inline.
+local function collectIds (nodes, ids)
+  for _, node in ipairs(nodes or {}) do
+    if node.attrs and node.attrs.id then ids[node.attrs.id] = true end
+    if node.generatedId then ids[node.generatedId] = true end
+    collectIds(node.children, ids)
+    if node.caption then collectIds({ node.caption }, ids) end
+  end
+  return ids
+end
+
 --- The definition a label names: in the file of the reference, then outward (C2-N-055).
 function Renderer:footnoteDefinition (label)
   local scope = self.scope
@@ -632,10 +648,11 @@ function Renderer:footnote_ref (node)
   if id then
     return createCommand("textsuperscript", {}, createCommand("markdown:internal:link", { src = "#" .. id }, nil, pos(node)), pos(node))
   end
-  -- Two files may use the same label for two notes.
-  id = "footnote:" .. label
-  while self.noteIds[id] do id = id .. "+" end
-  self.noteIds[id] = true
+  self.usedIds = self.usedIds or collectIds(self.document and self.document.children, {})
+  -- Two included files may use the same label for two notes.
+  id = (self.notePrefix or "footnote:") .. label
+  while self.usedIds[id] do id = id .. "+" end
+  self.usedIds[id] = true
   self.notes[definition] = id
   local content = self:childrenInScope(definition, self.scopes[definition])
   return createCommand("markdown:internal:footnote", { id = id }, content, pos(node))
