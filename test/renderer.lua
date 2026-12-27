@@ -552,6 +552,33 @@ do
   end
 end
 
+-- 13b. An include report with an entry of the wrong type is a warning, and no file stays.
+do
+  local realTmpname, names = os.tmpname, {}
+  local converter = realTmpname()
+  local handle = assert(io.open(converter, "wb"))
+  handle:write([[#!/bin/sh
+for argument; do last=$argument; done
+printf '{"files":[false]}' > "$last"
+echo '{}'
+]])
+  handle:close()
+  os.execute("chmod +x " .. converter)
+  local function replace (value) os["tmpname"] = value end
+  replace(function ()
+    names[#names + 1] = realTmpname()
+    return names[#names]
+  end)
+  local ok, json, _, warnings = pcall(bridge.convert, "{{ a }}", { converter = converter, include_root = "/book" })
+  replace(realTmpname)
+  check("an include report with a wrong entry is a warning", ok and json ~= nil
+    and tostring(warnings):find("invalid include dependency report", 1, true) ~= nil, tostring(json))
+  local left = 0
+  for _, name in ipairs(names) do if os.remove(name) then left = left + 1 end end
+  check("an include report with a wrong entry leaves no temporary file", #names == 2 and left == 0, left .. " left")
+  os.remove(converter)
+end
+
 -- 14. Includes. Each target below WOULD resolve if the guard under test were
 -- missing, so a directive left standing is evidence rather than a default.
 do

@@ -155,7 +155,9 @@ function bridge.convert (source, options)
   local dependencies, reportError = {}, nil
   local base = root or (sourcePath and pl.path.dirname(pl.path.abspath(sourcePath)))
   if reportName and success and base then
-    dependencies, reportError = readDependencies(reportName, pl.path.abspath(base))
+    local ok
+    ok, dependencies, reportError = pcall(readDependencies, reportName, pl.path.abspath(base))
+    if not ok then dependencies, reportError = {}, "Carve parser produced an invalid include dependency report" end
   end
   removeTemporaryFiles()
   warnings = relativeToRoot(warnings, base)
