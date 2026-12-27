@@ -485,6 +485,8 @@ function Renderer:link (node)
     content[#content + 1] = "]" .. referenceSource(node)
     return content
   end
+  -- The text of a link holds no link of its own, as in the HTML.
+  if self.inLink then return self:children(node) end
   local options = attrs(node)
   options.src = node.href
   if node.tooltip then options.title = node.tooltip end
@@ -492,6 +494,7 @@ function Renderer:link (node)
 end
 
 function Renderer:autolink (node)
+  if self.inLink then return node.text or node.href end
   local options = attrs(node)
   options.src = node.href
   return createCommand("markdown:internal:link", options, { node.text or node.href }, pos(node))
@@ -642,7 +645,6 @@ function Renderer:xref (node)
   end
   if not href then return "</#" .. node.key .. ">" end
   local text = self:targetText(href:sub(2)) or node.key
-  -- The text of a link holds no link of its own, as in the HTML.
   if self.inLink then return text end
   local options = attrs(node)
   options.src = href
