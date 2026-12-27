@@ -188,6 +188,16 @@ example, shows another number at the note itself.
 A reference in an included file reads that file's own definitions first, then
 those of the file that includes it.
 
+### Cross-references and snippets
+
+`</#id>` shows the text of the heading it points at, or the label and number
+of a captioned block, such as `Table 2`. Snippet copies drop the ids inside
+the snippet, which would otherwise repeat with every use.
+
+The text that snippet copies and cross-references add to a document is limited
+to 1,000,000 bytes or eight times the source, whichever is more. Beyond that a
+snippet use prints as its source and a cross-reference shows its id.
+
 ### Composite figures render as one numbered unit
 
 A bare `::: figure` container is one figure of ordered panels under a single

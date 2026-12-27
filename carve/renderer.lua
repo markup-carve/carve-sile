@@ -92,6 +92,10 @@ end
 -- data/limits.json `snippet_depth` and `snippet_nodes` (C2-N-093).
 local SNIPPET_DEPTH, SNIPPET_NODES = 16, 100000
 
+-- C2-H-201: the bytes that snippet copies and cross-reference texts may add to
+-- one document, a fixed number or a multiple of its source, whichever is more.
+local DERIVED_TEXT_BYTES, DERIVED_TEXT_FACTOR = 1000000, 8
+
 function Renderer:_init (options)
   self.shiftHeadings = SU.cast("integer", options.shift_headings or 0)
   self.scopes = {}
@@ -101,6 +105,15 @@ function Renderer:_init (options)
   self.snippets = {}
   self.snippetStack = {}
   self.snippetNodes = 0
+  self.snippetCopies = {}
+  self.textBudget = DERIVED_TEXT_BYTES
+end
+
+--- Take `bytes` from the budget for derived text, or return false.
+function Renderer:chargeText (bytes)
+  if bytes > self.textBudget then return false end
+  self.textBudget = self.textBudget - bytes
+  return true
 end
 
 -- Blocks no include stands inside, which the registry does not enter.
@@ -155,6 +168,8 @@ function Renderer:render (document)
   if type(document) ~= "table" or document.type ~= "document" then
     SU.error("Carve parser output is not a Carve document tree")
   end
+  self.document = document
+  self.textBudget = math.max(DERIVED_TEXT_BYTES, DERIVED_TEXT_FACTOR * (document.srcByteLength or 0))
   local scope = self:fileScope(document)
   self:collectSnippets(document.children, scope)
   local tree = self:childrenInScope(document, scope)
@@ -301,8 +316,15 @@ end
 function Renderer:list (node)
   local content = asList(self:children(node))
   local marker = node.marker or {}
-  if marker.kind ~= "ordered" then return createStructuredCommand("itemize", {}, content, pos(node)) end
-  return createStructuredCommand("enumerate", { start = marker.start or 1 }, content, pos(node))
+  local list
+  if marker.kind == "ordered" then
+    list = createStructuredCommand("enumerate", { start = marker.start or 1 }, content, pos(node))
+  else
+    list = createStructuredCommand("itemize", {}, content, pos(node))
+  end
+  -- The list commands read no attributes.
+  local options = attrs(node)
+  return next(options) and createCommand("markdown:internal:div", options, list, pos(node)) or list
 end
 
 function Renderer:list_item (node)
@@ -439,15 +461,110 @@ function Renderer:link (node)
 end
 
 function Renderer:autolink (node)
-  return createCommand("markdown:internal:link", { src = node.href }, { node.text or node.href }, pos(node))
+  local options = attrs(node)
+  options.src = node.href
+  return createCommand("markdown:internal:link", options, { node.text or node.href }, pos(node))
+end
+
+-- Inline types that add nothing to the text a cross-reference takes over.
+local SILENT = {
+  footnote_ref = true, inline_footnote = true, xref = true, symbol = true, raw_inline = true,
+  critic_comment = true, comment = true, citation_group = true,
+}
+
+--- Inline nodes as plain text; `symbols` also spells symbols, as a caption label does.
+local function plainText (nodes, symbols)
+  local out = {}
+  for _, node in ipairs(nodes or {}) do
+    local kind, text = node.type, nil
+    if kind == "text" or kind == "code" or kind == "math" or kind == "literal_inline" then text = node.value
+    elseif kind == "non_breaking_space" then text = NBSP
+    elseif kind == "soft_break" or kind == "hard_break" then text = " "
+    elseif kind == "smart_punctuation" then text = node.glyph or node.value
+    elseif kind == "abbreviation" then text = node.key
+    elseif kind == "mention" then text = "@" .. node.target
+    elseif kind == "tag" then text = "#" .. node.name
+    elseif kind == "autolink" then text = node.text or node.href
+    elseif kind == "image" then text = node.alt
+    elseif kind == "caption_number" then text = node.n and tostring(node.n)
+    elseif kind == "symbol" and symbols then text = ":" .. node.name .. ":"
+    elseif not SILENT[kind] and not (kind == "inline_extension" and node.name == "index") then
+      text = plainText(node.children, symbols)
+    end
+    out[#out + 1] = text
+  end
+  return resolveNbsp(table.concat(out))
+end
+
+--- The label and number that open a caption (`Figure 1`), or nil without a number.
+local function captionLabel (caption)
+  for _, block in ipairs(caption.children or {}) do
+    local before = {}
+    for _, child in ipairs(block.type == "paragraph" and block.children or {}) do
+      if child.type == "caption_number" then
+        local label = plainText(before, true):gsub("%s+$", "")
+        return child.n and (label == "" and "" or label .. " ") .. child.n
+      end
+      before[#before + 1] = child
+    end
+  end
+  return nil
+end
+
+--- The letter of a panel: a to z, then aa.
+local function panelLetter (index)
+  local letters = ""
+  while index > 0 do
+    letters = string.char(97 + (index - 1) % 26) .. letters
+    index = math.floor((index - 1) / 26)
+  end
+  return letters
+end
+
+--- Collect the text a cross-reference to each heading and numbered caption shows (C2-H-096).
+local function collectTargets (nodes, headings, captions)
+  local function add (targets, id, text)
+    if id and targets[id] == nil then targets[id] = text end
+  end
+  for _, node in ipairs(nodes or {}) do
+    local id = node.attrs and node.attrs.id
+    local label = node.caption and captionLabel(node.caption)
+    if node.type == "heading" then
+      add(headings, id or node.generatedId, plainText(node.children))
+    elseif label then
+      add(captions, id, label)
+      local panels = 0
+      for _, child in ipairs(node.type == "figure_group" and node.children or {}) do
+        if child.type == "table" or (child.caption and child.type ~= "figure_group") then
+          panels = panels + 1
+          add(captions, child.attrs and child.attrs.id, label .. panelLetter(panels))
+        end
+      end
+    end
+    if not HOLDS_NO_INCLUDE[node.type] then collectTargets(node.children, headings, captions) end
+  end
+end
+
+function Renderer:targetText (id)
+  if not self.headings then
+    self.headings, self.captions = {}, {}
+    collectTargets(self.document and self.document.children, self.headings, self.captions)
+  end
+  return self.headings[id] or self.captions[id]
 end
 
 -- A cross-reference (`</#id>`); without `href` the name resolved to nothing,
 -- and it is written as its source text, as the HTML writer does.
 function Renderer:xref (node)
   if node.namespace == "footnote" then return self:footnote_ref(node) end
-  if not node.href then return "</#" .. node.key .. ">" end
-  return createCommand("markdown:internal:link", { src = node.href }, { node.key }, pos(node))
+  -- The engine leaves a reference inside a snippet definition unresolved.
+  local text = self:targetText(node.href and node.href:sub(2) or node.key)
+  local href = node.href or (text and "#" .. node.key)
+  if not href then return "</#" .. node.key .. ">" end
+  if not text or not self:chargeText(#text) then text = node.key end
+  local options = attrs(node)
+  options.src = href
+  return createCommand("markdown:internal:link", options, { text }, pos(node))
 end
 
 function Renderer:image (node)
@@ -635,12 +752,66 @@ function Renderer:inline_extension (node)
   return createCommand("markdown:internal:span", attrs(node, "extension " .. node.name), self:children(node, field), pos(node))
 end
 
-local function countNodes (nodes)
-  local count = 0
-  for _, node in ipairs(nodes or {}) do
-    if type(node) == "table" then count = count + 1 + countNodes(node.children) end
+-- C2-N-094: a node of a copy costs this much and the bytes of its strings.
+local NODE_COST = 32
+
+-- What the parser resolved rather than read; it is no part of the cost.
+local RESOLVED_FIELDS = { pos = true, segments = true, number = true, n = true, expansion = true }
+
+local function textBytes (value)
+  if type(value) == "string" then return #value end
+  local bytes = 0
+  for _, item in pairs(type(value) == "table" and value or {}) do bytes = bytes + textBytes(item) end
+  return bytes
+end
+
+--- Copy nodes without their ids, which would repeat with every use (C2-N-092).
+-- Returns the copy, its number of nodes and the bytes of its strings.
+local function copyNodes (nodes)
+  local copies, count, bytes = {}, 0, 0
+  for i, node in ipairs(nodes or {}) do
+    local copy = {}
+    count = count + 1
+    for field, value in pairs(node) do
+      if field == "attrs" then
+        copy.attrs = { classes = value.classes, keyValues = value.keyValues }
+        bytes = bytes + textBytes(copy.attrs)
+      elseif type(value) == "table" and type(value[1]) == "table" and value[1].type then
+        local innerCount, innerBytes
+        copy[field], innerCount, innerBytes = copyNodes(value)
+        count, bytes = count + innerCount, bytes + innerBytes
+      else
+        copy[field] = value
+        local resolved = RESOLVED_FIELDS[field] or ((field == "href" or field == "src" or field == "tooltip") and node.key)
+        if not resolved then bytes = bytes + textBytes(value) end
+      end
+    end
+    copies[i] = copy
   end
-  return count
+  return copies, count, bytes
+end
+
+--- The copy of a definition that every use of it renders.
+function Renderer:snippetCopy (definition)
+  local copy = self.snippetCopies[definition]
+  if not copy then
+    copy = {}
+    copy.children, copy.count, copy.bytes = copyNodes(definition.children)
+    self.snippetCopies[definition] = copy
+  end
+  return copy
+end
+
+--- Whether the document's limits leave room for one more copy (C2-N-093, C2-N-094).
+function Renderer:admitCopy (use, definition, copy)
+  local count, bytes = copy.count, copy.bytes
+  if use.mode == "block" or definition.attrs then
+    count = count + 1
+    bytes = bytes + #(use.mode == "block" and "paragraph" or "span") + textBytes(definition.attrs)
+  end
+  if self.snippetNodes + count > SNIPPET_NODES or not self:chargeText(NODE_COST * count + bytes) then return false end
+  self.snippetNodes = self.snippetNodes + count
+  return true
 end
 
 -- The tree keeps the use; its copy exists only in the render view, which
@@ -654,13 +825,11 @@ function Renderer:snippet_use (node)
     if open == definition then expand = false end
   end
   if expand and #self.snippetStack + 1 > SNIPPET_DEPTH then expand = false end
-  local cost = expand and countNodes(definition.children) + 1 or 0
-  if expand and self.snippetNodes + cost > SNIPPET_NODES then expand = false end
+  local copy = expand and self:snippetCopy(definition)
   local content, options
-  if expand then
-    self.snippetNodes = self.snippetNodes + cost
+  if copy and self:admitCopy(node, definition, copy) then
     table.insert(self.snippetStack, definition)
-    content = self:childrenInScope(definition, self.scopes[definition])
+    content = self:childrenInScope(copy, self.scopes[definition])
     table.remove(self.snippetStack)
     options = attrs(definition)
   else

@@ -16,7 +16,7 @@ local STYLE_COMMANDS = {
   underline = true, strikethrough = true, textsubscript = true, textsuperscript = true,
 }
 
-local BLOCKS = { paragraph = true, div = true, admonition = true, directive = true, leaf_extension = true }
+local BLOCKS = { paragraph = true, div = true, admonition = true, directive = true, leaf_extension = true, list = true }
 
 --- Register the command that applies one custom style, and return its name.
 -- It decides when it runs, since styles load after the document is parsed.

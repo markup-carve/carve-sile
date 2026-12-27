@@ -840,6 +840,59 @@ do
   check("an include left unexpanded is its directive as text", literal == "{{ chapter.crv }}", literal)
 end
 
+-- 18a. A cross-reference shows what it points at: the text of a heading, or the
+-- label and number of a caption (C2-H-096).
+do
+  local function linkTexts (source)
+    local texts = {}
+    for _, node in ipairs(tables(render(source))) do
+      if node.command == "markdown:internal:link" then texts[#texts + 1] = node.options.src .. "=" .. flatten(node) end
+    end
+    return table.concat(texts, " ")
+  end
+  local got = linkTexts("See </#plan>.\n\n{#plan}\n= Our /big/ `Plan`[^1]\n\n[^1]: x\n")
+  check("a cross-reference shows the text of its heading", got == "#plan=Our big Plan", got)
+  got = linkTexts("</#g> </#b> </#t>\n\n{#g}\n::: figure\n![a](a.png)\n^ (a) A\n\n{#b}\n![b](b.png)\n^ (b) B\n:::\n"
+    .. "^ Figure #: G\n\n{#t}\n| a |\n^ Table #: T\n")
+  check("a cross-reference shows the number of its caption", got == "#g=Figure 1 #b=Figure 1b #t=Table 1", got)
+  got = linkTexts("{$s}: </#plan>\n\n{#plan}\n= Plan B\n\n{{ $s }}\n")
+  check("a cross-reference in a snippet resolves", got == "#plan=Plan B", got)
+  got = linkTexts("{#x}\n[y](/u)\n\n</#x>\n")
+  check("a cross-reference to a paragraph stays unresolved", got == "/u=y", got)
+end
+
+-- 18b. An authored id lands once, on a command that reads it.
+do
+  local function count (tree, id)
+    local commands = {}
+    for _, node in ipairs(tables(tree)) do
+      if node.options and node.options.id == id then commands[#commands + 1] = node.command end
+    end
+    return table.concat(commands, " ")
+  end
+  local tree = render("{#a .c}\n- First\n\n{#b}\n3. Third\n\n<hi@example.com>{#mail}\n\n- Plain\n")
+  check("a bullet list keeps its id", count(tree, "a") == "markdown:internal:div", count(tree, "a"))
+  check("an ordered list keeps its id", count(tree, "b") == "markdown:internal:div", count(tree, "b"))
+  check("an autolink keeps its id", count(tree, "mail") == "markdown:internal:link", count(tree, "mail"))
+  check("a list without attributes gets no wrapper", tree[#tree].command == "itemize", tree[#tree].command)
+  tree = render("{$p}: [abc]{#v .k} /[d]{#w}/\n\nTwice {{ $p }} {{ $p }}.\n")
+  local span = firstCommand(tree, "markdown:internal:span")
+  check("a snippet copy drops ids and keeps classes", count(tree, "v") == "" and count(tree, "w") == ""
+    and flatten(tree) == "Twice abc d abc d." and span.options.class == "k", flatten(tree))
+end
+
+-- 18c. The text that snippets and cross-references add has a limit (C2-N-094, C2-H-201).
+do
+  local source = "{$p}: " .. string.rep("Z", 20000) .. "\n\n" .. string.rep("{{ $p }}\n\n", 60)
+  local text = flatten(render(source))
+  local _, literal = text:gsub("{{ %$p }}", "")
+  check("snippet copies stop at the derived text budget", #text:gsub("[^Z]", "") == 49 * 20000 and literal == 11,
+    #text:gsub("[^Z]", "") / 20000 .. " copies, " .. literal .. " literal")
+  text = flatten(render("{#h}\n= " .. string.rep("Z", 20000) .. "\n\n" .. string.rep("</#h>\n\n", 60)))
+  check("cross-reference texts stop at the derived text budget", #text:gsub("[^Z]", "") == 51 * 20000
+    and #text:gsub("[^h]", "") == 10, #text:gsub("[^Z]", "") / 20000 .. " copies")
+end
+
 -- 19. A thematic break with the class page-break is a page break (carve#6793).
 do
   local broken = render("One\n\n{.page-break}\n***\n\nTwo\n")
