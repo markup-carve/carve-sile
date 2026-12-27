@@ -1,4 +1,4 @@
---- Convert the Carve 0.2 tree (AST contract 2.0) directly to SILE commands.
+--- Convert the Carve 0.2 tree (AST contract 3.0) directly to SILE commands.
 
 local createCommand, createStructuredCommand = SU.ast.createCommand, SU.ast.createStructuredCommand
 

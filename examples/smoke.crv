@@ -8,11 +8,11 @@ author: Carve contributors
 This paragraph has /emphasis/, *strong text*, {_underlining_}, and {=highlighting=}.
 
 ::: note
-This admonition travelled through Carve's Pandoc bridge into Resilient.
+This admonition went through Carve's native Lua renderer into Resilient.
 :::
 
 - One item
-- Another item with $x^2 + y^2$
+- Another item with $`x^2 + y^2`
 
 |= Feature |= Status |
 | Carve input | Working |
