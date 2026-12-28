@@ -102,6 +102,10 @@ For your own documents, `trusted=true` turns all of this off:
 sile -u 'inputters.carve[trusted=true]' book.crv
 ```
 
+Link targets follow the URL policy of Carve's HTML output, also with
+`trusted=true`: a target with a denied scheme, such as `javascript:`, `data:` or
+`file:`, becomes empty, with a warning. The link keeps its text.
+
 ## Test
 
 ```sh
@@ -192,6 +196,9 @@ a superscript link that repeats the note's number. SILE knows that number only
 from the run before, as with a table of contents: a document with such a
 reference needs a second `sile` run. The first one prints "missing reference" in
 its place and asks for the rerun.
+
+A note in the text of a link is typeset directly after the link, as in the HTML
+output.
 
 A reference in an included file reads that file's own definitions first, then
 those of the file that includes it.

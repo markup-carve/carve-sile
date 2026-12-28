@@ -1,6 +1,7 @@
 --- Convert the Carve 0.2 tree (AST contract 3.0) directly to SILE commands.
 
 local luautf8 = require("lua-utf8")
+local urlpolicy = require("carve.urlpolicy")
 local createCommand, createStructuredCommand = SU.ast.createCommand, SU.ast.createStructuredCommand
 
 local Renderer = pl.class()
@@ -468,16 +469,46 @@ function Renderer:superscript (node) return createCommand("textsuperscript", {},
 function Renderer:code (node) return createCommand("code", attrs(node), resolveNbsp(node.value), pos(node)) end
 function Renderer:literal_inline (node) return createCommand("code", attrs(node), resolveNbsp(node.value), pos(node)) end
 
--- A reference that resolved to nothing keeps its source spelling (C2-I-085).
---- The children of a node inside a link, or of a note, which stands outside any link.
-function Renderer:childrenWithin (node, inLink, scope)
-  local outer = self.inLink
-  self.inLink = inLink
+--- The children of a link, whose note marks go to the list `linkNotes`, or of a
+-- note, which stands outside any link and has no such list.
+function Renderer:childrenWithin (node, linkNotes, scope)
+  local outer = self.linkNotes
+  self.linkNotes = linkNotes
   local content = self:childrenInScope(node, scope or self.scope)
-  self.inLink = outer
+  self.linkNotes = outer
   return content
 end
 
+--- A note mark at its place, or held back until the link around it ends (C2-H-088).
+function Renderer:noteMark (mark)
+  if not self.linkNotes then return mark end
+  self.linkNotes[#self.linkNotes + 1] = mark
+  return nil
+end
+
+--- The target of a link, empty where the URL policy denies it (C2-H-160).
+local function linkTarget (href)
+  local denied = urlpolicy.deniedScheme(href)
+  if not denied then return href end
+  SU.warn("Carve link target with the scheme '" .. denied .. "' was blanked")
+  return ""
+end
+
+local SHOWN_WITHOUT_TEXT = {
+  ["markdown:internal:image"] = true, ["markdown:internal:symbol"] = true, ["markdown:internal:nbsp"] = true,
+}
+
+--- Whether rendered content holds anything that a link could show.
+local function showsContent (content)
+  if type(content) ~= "table" then return content ~= nil and content ~= "" end
+  if SHOWN_WITHOUT_TEXT[content.command] then return true end
+  for _, item in ipairs(content) do
+    if showsContent(item) then return true end
+  end
+  return false
+end
+
+-- A reference that resolved to nothing keeps its source spelling (C2-I-085).
 function Renderer:link (node)
   if node.key and not node.href then
     local content = { "[" }
@@ -486,17 +517,31 @@ function Renderer:link (node)
     return content
   end
   -- The text of a link holds no link of its own, as in the HTML.
-  if self.inLink then return self:children(node) end
+  if self.linkNotes then return self:children(node) end
   local options = attrs(node)
-  options.src = node.href
+  options.src = linkTarget(node.href or "")
   if node.tooltip then options.title = node.tooltip end
-  return createCommand("markdown:internal:link", options, self:childrenWithin(node, true), pos(node))
+  local notes = {}
+  local content = self:childrenWithin(node, notes)
+  if #notes == 0 then return createCommand("markdown:internal:link", options, content, pos(node)) end
+  local command = "markdown:internal:link"
+  if showsContent(content) then
+    -- Resilient takes a lone command without text, such as an image, for an
+    -- empty link and drops it. Two items always count as content.
+    content = { content, "" }
+  else
+    -- An empty link to an id would print the number of its target.
+    if options.src ~= "" then SU.warn("Carve link to '" .. options.src .. "' holds only a note and is not clickable") end
+    command, options.src = "markdown:internal:span", nil
+  end
+  table.insert(notes, 1, createCommand(command, options, content, pos(node)))
+  return notes
 end
 
 function Renderer:autolink (node)
-  if self.inLink then return node.text or node.href end
+  if self.linkNotes then return node.text or node.href end
   local options = attrs(node)
-  options.src = node.href
+  options.src = linkTarget(node.href)
   return createCommand("markdown:internal:link", options, { node.text or node.href }, pos(node))
 end
 
@@ -645,7 +690,7 @@ function Renderer:xref (node)
   end
   if not href then return "</#" .. node.key .. ">" end
   local text = self:targetText(href:sub(2)) or node.key
-  if self.inLink then return text end
+  if self.linkNotes then return text end
   local options = attrs(node)
   options.src = href
   return createCommand("markdown:internal:link", options, { text }, pos(node))
@@ -691,7 +736,8 @@ function Renderer:footnote_ref (node)
   end
   local id = self.notes[definition]
   if id then
-    return createCommand("textsuperscript", {}, createCommand("markdown:internal:link", { src = "#" .. id }, nil, pos(node)), pos(node))
+    local link = createCommand("markdown:internal:link", { src = "#" .. id }, nil, pos(node))
+    return self:noteMark(createCommand("textsuperscript", {}, link, pos(node)))
   end
   -- No id that an author writes, in any file of a master document, holds a line break.
   id = (self.notePrefix or "footnote:") .. label .. "\n"
@@ -699,12 +745,13 @@ function Renderer:footnote_ref (node)
   while self.noteIds[id] do id = id .. "+" end
   self.noteIds[id] = true
   self.notes[definition] = id
-  local content = self:childrenWithin(definition, false, self.scopes[definition])
-  return createCommand("markdown:internal:footnote", { id = id }, content, pos(node))
+  local content = self:childrenWithin(definition, nil, self.scopes[definition])
+  return self:noteMark(createCommand("markdown:internal:footnote", { id = id }, content, pos(node)))
 end
 
 function Renderer:inline_footnote (node)
-  return createCommand("markdown:internal:footnote", {}, self:childrenWithin(node, false), pos(node))
+  local content = self:childrenWithin(node, nil)
+  return self:noteMark(createCommand("markdown:internal:footnote", {}, content, pos(node)))
 end
 
 function Renderer:footnote (_) return nil end
