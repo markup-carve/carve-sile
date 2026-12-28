@@ -28,5 +28,6 @@ build = {
     ["sile.carve.bridge"] = "carve/bridge.lua",
     ["sile.carve.renderer"] = "carve/renderer.lua",
     ["sile.carve.restrict"] = "carve/restrict.lua",
+    ["sile.carve.urlpolicy"] = "carve/urlpolicy.lua",
   },
 }

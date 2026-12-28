@@ -965,7 +965,7 @@ do
   got = linkTexts("{$s}: Blue </#plan>\n\n{{ $s }}\n\n{#plan}\n= My {{ $s }} plan\n")
   check("a snippet may refer to a heading that uses it", got == "#plan=My Blue  plan #plan=My Blue  plan", got)
   got = linkTexts("{$s}: </#plan>\n\n[a {{ $s }} b </#plan>^[note </#plan>]](x.crv)\n\n{#plan}\n= Plan\n")
-  check("a cross-reference in a link shows its text only", got == "x.crv=a Plan b Plannote Plan #plan=Plan", got)
+  check("a cross-reference in a link shows its text only", got == "x.crv=a Plan b Plan #plan=Plan", got)
   got = linkTexts("[see <https://x.org> and [in](b.crv)](a.crv)\n")
   check("a link in a link shows its text only", got == "a.crv=see https://x.org and in", got)
   got = linkTexts("{$s}: </#cafe\204\129>\n\n{{ $s }}\n\n= caf\195\169\n")
@@ -979,6 +979,109 @@ do
   check("a cross-reference to a heading that is not typeset is no link", got == "", got)
   got = linkTexts("{#x}\n[y](/u)\n\n</#x>\n")
   check("a cross-reference to a paragraph stays unresolved", got == "/u=y", got)
+end
+
+-- 18aa. A link target follows the default URL policy of the HTML output
+-- (C2-H-159, C2-H-160): a denied one is empty, and the link and its text stay.
+do
+  local function targets (tree)
+    local out = {}
+    for _, node in ipairs(tables(tree)) do
+      if node.command == "markdown:internal:link" then out[#out + 1] = node.options.src == "" and "blank" or "kept" end
+    end
+    return table.concat(out, " ")
+  end
+  local source = {}
+  for scheme in ("javascript JaVaScRiPt vbscript data file ms-msdt ms-office ms-word ms-excel ms-powerpoint "
+    .. "ms-access ms-visio ms-project ms-publisher ms-infopath ms-spd ms-search search-ms ms-cxh ms-cxh-full shell "
+    .. "vscode vscode-insiders jar https http mailto tel ftp foo ms-x javascripts"):gmatch("%S+") do
+    source[#source + 1] = "[a](" .. scheme .. ":x)"
+  end
+  for _, target in ipairs({ "x.crv", "#a", "//x.org/p", "a/javascript:x", "?q=data:x", "1data:x", ":x",
+    "java\1script:x", "java\226\128\139script:x", "\194\160data:x", "java\239\187\191script:x" }) do
+    source[#source + 1] = "[a](" .. target .. ")"
+  end
+  source[#source + 1] = "<javascript:x> <https://x.org> <a@b.org> [a][k] [k][]\n\n[k]: vbscript:x\n"
+  source = table.concat(source, "\n\n")
+
+  local filename = os.tmpname()
+  local handle = assert(io.open(filename, "wb"))
+  handle:write(source)
+  handle:close()
+  local html = assert(io.popen("carve render " .. filename .. " 2>/dev/null"))
+  local expected = {}
+  for href in html:read("*a"):gmatch('<a href="([^"]*)"') do expected[#expected + 1] = href == "" and "blank" or "kept" end
+  html:close()
+  os.remove(filename)
+  expected = table.concat(expected, " ")
+  local got = targets(render(source))
+  check("link targets are blanked where the HTML output blanks them",
+    got == expected and select(2, got:gsub("blank", "")) > 25 and select(2, got:gsub("kept", "")) > 10, got .. "\n" .. expected)
+
+  -- The engine reads some of these characters otherwise, or as no link at all.
+  local function target (href)
+    local link = Renderer({}):link({ href = href, children = { { type = "text", value = "a" } } })
+    return link.options.src
+  end
+  for _, code in ipairs({ 0x00, 0x09, 0x0A, 0x20, 0x7F, 0x85, 0xA0, 0x1680, 0x2000, 0x200A, 0x2028, 0x202E, 0x202F,
+    0x205F, 0x2066, 0x2069, 0x3000, 0xFEFF, 0xFFFD }) do
+    local char = utf8.char(code)
+    check(string.format("a scheme is read without U+%04X", code), target(char .. "java" .. char .. "script" .. char .. ":x") == "")
+  end
+  for _, code in ipairs({ 0x21, 0xA1, 0x200B, 0x2027, 0x2065, 0x3001, 0xFFFC }) do
+    local href = "java" .. utf8.char(code) .. "script:x"
+    check(string.format("U+%04X is no part of a scheme", code), target(href) == href)
+  end
+  local link = firstCommand(render('[*text*](javascript:x "Title"){#i .c src=y}\n'), "markdown:internal:link")
+  check("a link with a denied target keeps its text and attributes", link ~= nil and link.options.src == ""
+    and flatten(link) == "text" and link.options.id == "i" and link.options.class == "c" and link.options.title == "Title")
+end
+
+-- 18ab. A note in the text of a link stands directly after the link (C2-H-088).
+do
+  -- Links and spans as `[target|text]`, notes as `(text)`, a repeated note as `^`.
+  local function shape (source)
+    local out = {}
+    local function walk (node)
+      if type(node) == "string" then out[#out + 1] = node return end
+      local open, close = "", ""
+      if node.command == "markdown:internal:link" then open, close = "[" .. node.options.src .. "|", "]"
+      elseif node.command == "markdown:internal:span" then open, close = "[" .. (node.options.id or "") .. ":", "]"
+      elseif node.command == "markdown:internal:footnote" then open, close = "(", ")"
+      elseif node.command == "textsuperscript" then out[#out + 1] = "^" return end
+      out[#out + 1] = open
+      for i = 1, #node do walk(node[i]) end
+      out[#out + 1] = close
+    end
+    walk(render(source))
+    return table.concat(out)
+  end
+  local function same (name, source, expected)
+    local got = shape(source)
+    check(name, got == expected, got)
+  end
+  same("notes in a link follow it in source order", "[a[^n] *b^[in]* c[^n]](/u) d[^n]\n\n[^n]: Note.\n", "[/u|a b c](Note.)(in)^ d^")
+  same("a note in a link in a link follows the outer one", "[a [b^[x]](/v) c](/u)\n", "[/u|a b c](x)")
+  same("a link in a note in a link keeps its own notes",
+    "[a[^n]](/u)\n\n[^n]: [b[^m]](/v) c\n\n[^m]: M\n", "[/u|a]([/v|b](M) c)")
+  same("a note in a snippet in a link follows the link", "{$s}: s^[x]\n\n[a {{ $s }} b](/u)\n", "[/u|a s b](x)")
+  same("a note in a link with a denied target follows it", "[a^[x]](javascript:x)\n", "[|a](x)")
+  same("an undefined note in a link stays as its source", "[a[^gone]](/u)\n", "[/u|a[^gone]]")
+  same("a note in an unresolved link stays in place", "[a^[x] b][gone]\n", "[a(x) b][gone]")
+  -- An empty link to an id would print the number of its target.
+  same("a link that holds only a note leaves its id", "[[^n]](#h){#i}\n\n[^n]: N\n", "[i:](N)")
+  same("so does one that holds only a note in markup", "[*/^[x]/*](#h){#i}\n", "[i:](x)")
+  same("and one with a text that is empty", "[</#e>^[x]](#h){#i}\n\n{#e}\n= ![](a.png)\n", "[i:](x)")
+  -- Resilient drops a link whose content is one command without text.
+  local function countsAsContent (tree)
+    if type(tree) == "table" then return #tree > 1 or countsAsContent(tree[1]) end
+    return type(tree) == "string" and tree ~= ""
+  end
+  for name, text in pairs({ image = "![](a.png)", symbol = ":smile:", nbsp = "\\ " }) do
+    local link = firstCommand(render("[" .. text .. "^[x]](/u)\n"), "markdown:internal:link")
+    check("a link of one " .. name .. " and a note keeps its content", link ~= nil and countsAsContent(link)
+      and firstCommand(link, "markdown:internal:" .. name) ~= nil)
+  end
 end
 
 -- 18b. An authored id lands once, on a command that reads it.
