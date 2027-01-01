@@ -21,7 +21,7 @@ No Pandoc conversion is involved.
 Install the published Carve CLI from npm:
 
 ```sh
-npm install -g @markup-carve/carve@0.2.2
+npm install -g @markup-carve/carve@0.2.5
 ```
 
 The inputter calls `carve ast` for the tree and `carve diagnostics` for include
